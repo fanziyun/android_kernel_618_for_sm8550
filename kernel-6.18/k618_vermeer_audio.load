@@ -10,6 +10,7 @@ pinctrl_lpi_dlkm.ko
 audio_prm_dlkm.ko
 audpkt_ion_dlkm.ko
 qcom_ipc_logging.ko
+frpc-adsprpc.ko
 audio_pkt_dlkm.ko
 swr_dlkm.ko
 swr_ctrl_dlkm.ko

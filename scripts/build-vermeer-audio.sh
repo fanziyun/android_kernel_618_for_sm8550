@@ -54,6 +54,9 @@ aw882xx_dlkm-y := src/aw882xx.o src/aw882xx_bin_parse.o src/aw882xx_calib.o \
 EOF
 
 bash "$port/k618_tp.sh" "$jobs" audio bt
+
+# The ROM's audioadsprpcd opens the legacy /dev/adsprpc-smd* nodes.
+EVA=0 bash "$port/k618_rpc515.sh" "$jobs"
 tp="$K618/vendor/qcom/opensource"
 # Copy only sources; never apply the board-specific patch to the shared audio tree.
 tar --exclude='*.ko' --exclude='*.o' --exclude='*.mod' --exclude='*.mod.c' \
@@ -90,6 +93,7 @@ while IFS= read -r module; do
     aw882xx_dlkm.ko) src="$aw/$module";;
     machine_dlkm.ko) src="$board/asoc/$module";;
     qcom_ipc_logging.ko) src="$S/$module";;
+    frpc-adsprpc.ko) src="$K618/vendor/xiaomi/adsprpc-515/$module";;
     *) src="$K618/tpmods/$module";;
   esac
   version=$(modinfo -F vermagic "$src")
