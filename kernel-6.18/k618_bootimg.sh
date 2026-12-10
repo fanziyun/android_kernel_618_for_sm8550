@@ -117,10 +117,42 @@ for f in $(find $S -name "*.ko" -newer $S/Kbuild) $GK $TK $MK ${MADRIDMODS:-}; d
 	[ -f "$f" ] || { echo "missing $f"; exit 1; }
 	$CLANG/llvm-strip --strip-debug -o $T/mods/lib/modules/$REL/kernel/$(basename $f) $f || exit 1
 done
+# CRC_OVERRIDE="<module>:<symbol>=<crc> ...": restamp a prebuilt module's version entry for one
+# symbol when the provider this image ships is a different build of the same interface (see
+# k618_crc_patch.py and profiles/vermeer.env). Runs before depmod, on the staged copy only.
+for o in ${CRC_OVERRIDE:-}; do
+	f=$T/mods/lib/modules/$REL/kernel/${o%%:*}.ko
+	[ -f "$f" ] || { echo "CRC_OVERRIDE: no ${o%%:*}.ko in the image"; exit 1; }
+	python3 -I "$K618_DIR/k618_crc_patch.py" "$f" "${o#*:}" || exit 1
+done
+# TOUCH_PATCH=1 (the vermeer profile): the two binary fixes the K70's touch needs. Both are
+# idempotent and both refuse a module that does not match their pattern, so an image either has
+# them applied or the build stops here.
+#   panel_event_notifier: madrid's xiaomi_touch registers for panel events with tag 2 (SECONDARY),
+#     msm_drm triggers with 1 (PRIMARY); without the fix every notification is dropped and the touch
+#     driver never learns the screen came back (k618_pen_tag_patch.py).
+#   goodix_core: with the IC in its doze reporting it sends a bad frame every 1/159 s and the driver
+#     logs two ERR lines each (~159 lines/s, ~10k per minute in dmesg, k618_gx_quiet_patch.py).
+if [ "${TOUCH_PATCH:-1}" = 1 ]; then
+	for p in "panel_event_notifier:k618_pen_tag_patch.py" "goodix_core:k618_gx_quiet_patch.py"; do
+		f=$T/mods/lib/modules/$REL/kernel/${p%%:*}.ko
+		[ -f "$f" ] || continue
+		python3 -I "$K618_DIR/${p#*:}" "$f" --apply "$CLANG/llvm-objdump" || exit 1
+	done
+fi
 depmod -b $T/mods -F $O/System.map -e $REL 2> $OUT/depmod.err
 grep -v "could not open modules.\(builtin\|order\)" $OUT/depmod.err | head -20
 M=$T/mods/lib/modules/$REL
 cp $M/kernel/*.ko $T/rd/lib/modules/
+# GOODIX_FW_DIR=<dir with the phone's /odm/firmware>: the touch driver asks request_firmware() for
+# goodix_cfg_group_<name>.bin at probe time (~3 s), before init has mounted /odm, so the file has to
+# be in this layer's /lib/firmware for the probe to find it. Without the config the driver runs with
+# no cfg at all and the IC never reports usable frames (see docs/TOUCH-NOTIFIER-TRACE.zh-CN.md).
+if [ -n "${GOODIX_FW_DIR:-}" ] && [ -d "$GOODIX_FW_DIR" ]; then
+	mkdir -p $T/rd/lib/firmware
+	cp $GOODIX_FW_DIR/goodix_cfg_group_*.bin $T/rd/lib/firmware/ || exit 1
+	echo "goodix cfg: $(ls $T/rd/lib/firmware | tr '\n' ' ')"
+fi
 sed -e 's|kernel/|/lib/modules/|g' $M/modules.dep > $T/rd/lib/modules/modules.dep
 cp $M/modules.alias $M/modules.softdep $T/rd/lib/modules/
 cp $STOCK/modules.blocklist $T/rd/lib/modules/

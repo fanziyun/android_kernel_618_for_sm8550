@@ -30,7 +30,7 @@
 
 **调频与选核。** vendor 开机脚本给每个 CPU 策略写入的 "walt" 选中 schedutilmium——本项目内置于内核的调频器：升频、降频分开限速，用 CPU 实际忙闲代替调度器的估计，频率上限随负载走，触摸后短暂保底。选核仍由内核自己的能耗感知调度（EAS）按设备树的能量表完成，和高通内核一样；`k618_place` 围绕画帧线程加了四条可单独开关的规则，另有可选的实测能量表。调优模块让 vendor 性能 HAL 在触摸和大合成时不再抬高中核、超大核的最低频率，并关闭 MIUI 的 SchedBoostService。[来源与实现](docs/PROVENANCE.zh-CN.md#improvements)
 
-其他改进包括回收时顺带检查邻页、kswapd 放中核、kcompressd，以及可延迟 KFENCE、lazy RCU、紧凑的冷页候选表、有预算的哈希缓存和调优设置试用保护；tmpfs 扩展属性用于兼容性。来源、默认值与取舍见[全部 28 项改动](docs/PROVENANCE.zh-CN.md#improvements)。
+其他改进包括回收时顺带检查邻页、kswapd 放中核、kcompressd，以及可延迟 KFENCE、lazy RCU、紧凑的冷页候选表、有预算的哈希缓存和调优设置试用保护；tmpfs 扩展属性用于兼容性。来源、默认值与取舍见[全部 29 项改动](docs/PROVENANCE.zh-CN.md#improvements)。
 
 ## 按顺序使用
 

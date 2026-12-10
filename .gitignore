@@ -7,3 +7,12 @@ backup/
 *.part
 assets/*.tar.zst
 assets/*.deb
+
+# local build output and debugging leftovers (never part of the tree)
+.analysis_tmp/
+.idea/
+*.img
+*.ko
+*.so
+toucheventcheck_*.bin
+touchfeature_hal_*.so

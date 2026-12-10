@@ -212,6 +212,15 @@
 /* the 13 Ultra's and the 13's panels ("\0\0M1\0B\2\0" and "\0\0M3\08\f\0") */
 #define K618_M1_PANEL_ID 0x00004D3100420200ULL
 #define K618_M3_PANEL_ID 0x00004D3300380C00ULL
+/*
+ * Redmi K70 / vermeer's n11 panel ("\0\0n11\0B\2\0", 42 02 0a): a 42 02 DDIC like the 13 Ultra's
+ * but with 3840 Hz PWM, so its low-brightness families are the mi,mdss-dsi-16pulse-command /
+ * mi,mdss-dsi-32pulse-command sets that this port does not send (its em-cycle switching would need
+ * its own tables). Everything the generic path uses -- 51h levels, doze, local HBM, flat mode --
+ * is in its DT exactly as for the other panels; only the PWM-mode switch is left to the DDIC default
+ * (3-pulse), which is also where stock leaves it when mi,panel-em-cycle is not set up.
+ */
+#define K618_N11_PANEL_ID 0x00004E313100420200ULL
 
 /* 1: switch the 1920 Hz PWM like stock; 0: never send em-cycle commands */
 static bool em_cycle = true;
@@ -756,6 +765,7 @@ struct k618_bl {
 	/* the 13 (M3) and 13 Ultra (M1) panels; the DT-driven parts apply to any panel with the DT */
 	bool is_m1;
 	bool is_m3;
+	bool is_n11;		/* vermeer's 42 02 0a: generic paths, log only (see K618_N11_PANEL_ID) */
 	bool direct;		/* this write is one stock sends past is_backlight_set_skip() */
 	bool need_fod_anim;	/* mi,need-fod-animal-in-normal-enabled (stock panel+0xa04) */
 	u32 normal_to_aod_51;	/* mi,normal-to-aod-doze-51reg-update-value (stock panel+0x9f8) */
@@ -982,6 +992,7 @@ static void k618_bl_parse(struct k618_bl *b, struct dsi_panel *panel)
 	b->is_m2 = panel_id == K618_M2_PANEL_ID;
 	b->is_m1 = panel_id == K618_M1_PANEL_ID;
 	b->is_m3 = panel_id == K618_M3_PANEL_ID;
+	b->is_n11 = panel_id == K618_N11_PANEL_ID;
 	b->need_fod_anim = of_property_read_bool(np, "mi,need-fod-animal-in-normal-enabled");
 	of_property_read_u32(np, "mi,normal-to-aod-doze-51reg-update-value", &b->normal_to_aod_51);
 	k618_dc_parse(b, np);
@@ -1017,6 +1028,9 @@ static void k618_bl_parse(struct k618_bl *b, struct dsi_panel *panel)
 	if (b->is_m1)
 		pr_info("%s: 13 Ultra panel, lhbm calibration %s\n", panel->name,
 			b->m1_lhbm_valid ? "from smem" : "as parsed");
+	if (b->is_n11)
+		pr_info("%s: vermeer's n11 panel (42 02 0a), generic brightness/doze/local-HBM paths\n",
+			panel->name);
 	if (b->lhbm_alpha)
 		pr_info("%s: local-HBM alpha control of the AA area\n", panel->name);
 	if (b->dc_enabled)

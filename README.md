@@ -30,7 +30,7 @@ The main contribution is integrating these sources against one device interface 
 
 **Frequency and placement.** The "walt" that the vendor's boot script writes into every CPU policy selects schedutilmium, the project's governor built into the kernel: separate up/down rate limits, the CPU's busy time in place of the scheduler's estimate, a ceiling that follows the load and a short floor after a touch. The kernel's own energy-aware scheduling (EAS) keeps placing tasks with the device tree's energy model, as Qualcomm's kernel does; `k618_place` adds four switchable rules around the threads that draw frames and an optional energy model derived from measured power. The tuning module keeps the vendor's perf HAL from raising the middle and prime clusters' minimum frequency on touches and large compositions, and turns MIUI's SchedBoostService off. [Sources and implementation](docs/PROVENANCE.en.md#improvements)
 
-Other improvements include neighbour-page ageing, kswapd on the middle cores and kcompressd in reclaim, deferrable KFENCE, lazy RCU, compact cold-page records, budgeted hash-cache retention and setting trials; tmpfs xattrs add compatibility. See [all 28 changes](docs/PROVENANCE.en.md#improvements) for sources, defaults and selection decisions.
+Other improvements include neighbour-page ageing, kswapd on the middle cores and kcompressd in reclaim, deferrable KFENCE, lazy RCU, compact cold-page records, budgeted hash-cache retention and setting trials; tmpfs xattrs add compatibility. See [all 29 changes](docs/PROVENANCE.en.md#improvements) for sources, defaults and selection decisions.
 
 ## Follow these steps
 

@@ -89,6 +89,12 @@ S2=; FI=; LA=k618_probe; EX="$D/k618_probe.c"; BA=
 
 MI=
 [ -n "${MIDISP:-}" ] && { EX="$EX $D/k618_midisp.c"; MI=k618_midisp; }
+# GOODIX_DT=1 (default): k618_goodix_dt, first in init's list -- it adds "goodix,gt9916" to the K70's
+# "xiaomi,vermeer-spi" device tree node, which is what lets the 18 Pro Max's goodix_core (MADRID)
+# match this phone's GT9916 (k618_goodix_dt.c). On any other phone the node is absent; it only logs.
+if [ "${GOODIX_DT:-1}" != 0 ]; then
+	EX="$EX $D/k618_goodix_dt.c"; MI="$MI k618_goodix_dt"
+fi
 # SUSPEND_TEST=1 (QEMU only, never for the phone): a module that asks for a suspend 1 s after it
 # loads, to see the watch fire and pm_suspend() come back refused on a boot with no user space
 [ -n "${SUSPEND_TEST:-}" ] && { EX="$EX $D/k618_suspendtest.c"; MI="$MI k618_suspendtest"; }
@@ -161,6 +167,25 @@ if [ -n "${MADRID:-}" ]; then
 		f=$(find $MR/vendor_boot/ramdisk0/lib/modules $MR/vendor_dlkm/lib/modules \
 			$MR/system_dlkm/lib/modules -name "$m.ko" 2>/dev/null | head -1)
 		[ -n "$f" ] || { echo "MADRID: no $m.ko in $MR"; exit 1; }
+		# goodix_core registers the panel with xiaomi_touch as touch id 1 (it was written for the
+		# 18 Pro Max); the K70's touch HAL selects id 0 (the phone's 5.15 driver registers 0) and
+		# never finds a panel. k618_tpid_patch.py rewrites those immediates in the prebuilt module.
+		if [ "$m" = goodix_core ]; then
+			mkdir -p $K618/madrid-patched
+			python3 -I "$D/k618_tpid_patch.py" "$f" \
+				$K618/madrid-patched/$m.ko $CLANG/llvm-objdump | tail -1 || exit 1
+			f=$K618/madrid-patched/$m.ko
+		fi
+		# madrid's xiaomi_touch hands userspace 1032-byte event frames; the K70's touch HAL
+		# and toucheventcheck read the 5.15 generation's 520-byte frames and spin on the
+		# size check.  k618_xt_abi_patch.py rewrites the three frame-size uses in dev_read
+		# (the frame layout itself is identical; payloads over 512 bytes get truncated).
+		if [ "$m" = xiaomi_touch ]; then
+			mkdir -p $K618/madrid-patched
+			python3 -I "$D/k618_xt_abi_patch.py" "$f" \
+				$K618/madrid-patched/$m.ko | tail -1 || exit 1
+			f=$K618/madrid-patched/$m.ko
+		fi
 		XM="$XM $f"; BO="$BO $m"
 	done
 	# madrid's WALT calls one function of mist's, which is not loaded (k618_mi_shim.c says why)
@@ -243,6 +268,29 @@ fi
 if [ -n "$BA" ] && [ "${EXTEND_RECLAIM:-0}" != 0 ]; then
 	EX="$EX $D/k618_extend_reclaim.c=extend_reclaim"; BO="$BO extend_reclaim"
 	echo "extend_reclaim: into the batch"
+fi
+# ADSP=1 (default on with the batch): k618_adsp -- the /sys/kernel/boot_adsp/boot node the stock
+# init.qti.write.sh writes 1 into, which is what rproc_boot()s the ADSP; the 5.15 adsp_loader_dlkm
+# cannot load here.  With the ADSP up, PMIC GLINK/UCSI/the charger/the USB role probe and adbd's
+# gadget finds a UDC (k618_adsp.c).
+if [ -n "$BA" ] && [ "${ADSP:-1}" != 0 ]; then
+	EX="$EX $D/k618_adsp.c"; BO="$BO k618_adsp"
+	echo "adsp: k618_adsp into the batch"
+fi
+# TPDBG=1 (default on while the K70's touch is being brought up): k618_tpdbg -- prints the SPI
+# device/driver state of spi0.0 and reprobes it, and on the last pass extends its compatibles if it
+# still has no driver (k618_tpdbg.c).  Turn it off once touch binds.
+if [ -n "$BA" ] && [ "${TPDBG:-1}" != 0 ]; then
+	EX="$EX $D/k618_tpdbg.c"; BO="$BO k618_tpdbg"
+	echo "tpdbg: k618_tpdbg into the batch"
+fi
+# TPRAW=1 (default on while the K70's touch is being brought up): k618_tpraw -- the GT9916 streams
+# raw-debug frames after boot until the driver's enable-raw 1 -> 0 pair is sent (k618_tpraw.c), which
+# no userspace component does on this phone.  A delayed worker writes that pair to
+# /sys/class/touch/touch_dev/enable_touch_raw twice, so normal touch reporting starts by itself.
+if [ -n "$BA" ] && [ "${TPRAW:-1}" != 0 ]; then
+	EX="$EX $D/k618_tpraw.c"; BO="$BO k618_tpraw"
+	echo "tpraw: k618_tpraw into the batch"
 fi
 # DEVICES=1 (default): the drivers of the 13's and 13 Ultra's own hardware that this phone's
 # lists do not name -- the 13 Ultra's camera PMIC, PM8008 (qcom-i2c-pmic, the MFD parent, and
