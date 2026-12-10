@@ -14,5 +14,8 @@ assets/*.deb
 *.img
 *.ko
 *.so
+/opt/k618_boot_noero.txt
+/opt/kernel.bin
+/opt/ramdisk.bin
 toucheventcheck_*.bin
 touchfeature_hal_*.so
