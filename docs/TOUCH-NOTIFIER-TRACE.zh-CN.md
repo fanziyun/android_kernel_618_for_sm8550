@@ -394,6 +394,24 @@ popsicle bin。拿到那两个文件后，改名为 `goodix_cfg_group_vermeer.bi
 
 开销：每次亮屏 2 条 SPI 命令 + 1 次 sysfs 写，3 秒去抖；空闲期中断 0/s，无风暴。
 
+### 补：快速息屏/亮屏会丢一次
+
+提交后真机复现：连着快速息屏→亮屏，偶尔有一轮亮屏后摸不动。原因是那次 3 秒去抖——
+第二次唤醒落在窗口内，`tpraw_arm()` 直接返回，一对命令都没发；另外快速切换时 IC 可能正
+在 `brl_reset` 中途，命令发出去也不一定生效。
+
+改成**每次唤醒连发 3 次**（间隔 150 ms），去掉时间去抖（`delayed_work` 本身会把重复调度
+合并），`TPRAW_BURST=3` / `TPRAW_BURST_MS=150`。实测 3 轮快速息屏/亮屏：
+
+```
+re-armed : 3      （每轮唤醒一次，每次连发 3 对）
+err lines: 0
+getevent : EV_ABS POSITION_X/Y + BTN_TOUCH DOWN，滑动正常
+```
+
+用户复测“都能摸”。代价是每次唤醒多 4 条 SPI 命令，仍然只在唤醒时刻发生。
+
+
 
 
 

@@ -60,6 +60,8 @@
 #define TPRAW_RETRY_MS	1000
 #define TPRAW_MAX_TRIES	90
 #define TPRAW_SETTLE_MS	30	/* between the 1 and the 0 (latency after a wake) */
+#define TPRAW_BURST	3	/* pairs per wake: a fast off/on can catch the reset */
+#define TPRAW_BURST_MS	150	/* between them */
 #define TPRAW_STACK_MS	1000	/* let the HAL finish opening its device */
 #define TPRAW_STACK_WAIT_MS 40000	/* fallback if no toucheventcheck shows up */
 #define TPRAW_VERIFY_MS	500
@@ -288,42 +290,42 @@ struct tpraw_rs_data {
 	bool resume;
 };
 
+static int tpraw_burst;
+
 static void tpraw_rs_workfn(struct work_struct *w)
 {
 	const char *via = NULL;
+	bool first = tpraw_burst >= TPRAW_BURST;
 
 	if (!tpraw_stack_up)
 		return;
-	if (tpraw_try("1", &via)) {
+	if (!tpraw_try("1", &via)) {
+		msleep(TPRAW_SETTLE_MS);
+		if (tpraw_try("0", &via))
+			pr_warn("k618_tpraw: re-arm: raw 0 failed, the IC may stay in raw mode\n");
+		else if (first)
+			pr_info("k618_tpraw: re-armed the IC via %s after wake\n", via);
+	} else if (first) {
 		pr_warn("k618_tpraw: re-arm: raw 1 failed, IC left alone\n");
-		return;
 	}
-	msleep(TPRAW_SETTLE_MS);
-	if (tpraw_try("0", &via))
-		pr_warn("k618_tpraw: re-arm: raw 0 failed, the IC may stay in raw mode\n");
-	else
-		pr_info("k618_tpraw: re-armed the IC via %s after wake\n", via);
+	/* a fast off/on can catch the IC in the middle of its reset, where the pair
+	 * goes out but does not stick; a few repeats 150 ms apart cover it, and a
+	 * pair is only two HTC commands
+	 */
+	if (--tpraw_burst > 0)
+		schedule_delayed_work(&tpraw_rs_work, msecs_to_jiffies(TPRAW_BURST_MS));
 }
-
-/* one pair per wake, however many of the hooks below fire */
-static unsigned long tpraw_last_arm;
 
 static bool tpraw_arm(void)
 {
-	unsigned long now = jiffies, old;
-
 	if (!tpraw_stack_up)
 		return false;
-	/* both hooks can fire from different CPUs within a few ms of each other:
-	 * whoever claims the wake sends the pair, the loser returns
+	/* no time-based debounce: a second wake inside the window still needs the
+	 * pair, and delayed_work already coalesces the scheduling itself
 	 */
-	old = tpraw_last_arm;
-	if (time_after(now, old + msecs_to_jiffies(3000)) &&
-	    cmpxchg(&tpraw_last_arm, old, now) == old) {
-		schedule_delayed_work(&tpraw_rs_work, 0);
-		return true;
-	}
-	return false;
+	tpraw_burst = TPRAW_BURST;
+	schedule_delayed_work(&tpraw_rs_work, 0);
+	return true;
 }
 
 static int tpraw_rs_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
