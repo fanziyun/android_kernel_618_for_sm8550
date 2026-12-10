@@ -411,6 +411,38 @@ getevent : EV_ABS POSITION_X/Y + BTN_TOUCH DOWN，滑动正常
 
 用户复测“都能摸”。代价是每次唤醒多 4 条 SPI 命令，仍然只在唤醒时刻发生。
 
+### 连发 3 对到底占多少（2026-12-10 23:00 实测）
+
+同一次唤醒的 dmesg 时间线（`store_enable_touch_raw` 是每对命令的入口）：
+
+```
+Resume start  645.6503
+raw 1         645.7558   ┐ 第 1 对
+raw 0         645.7995   ┘ 44 ms
+raw 1         645.8085   ┐ 第 2 对
+raw 0         645.8476   ┘ 39 ms
+raw 1         646.0076   ┐ 第 3 对
+raw 0         646.0483   ┘ 41 ms
+Resume end    645.7625        （单发版本时 115 ms，这里 112 ms）
+```
+
+| 项 | 数值 |
+|:--|:--|
+| 每对命令 | 2 次 sysfs 写 + 2 条 HTC/SPI（`raw 1` 6.5 ms、`cmd 0x91` 4.4 ms，其余是 30 ms settle） |
+| 一次突发 | 3 对，跨 ~292 ms，绝大部分在 `msleep()` |
+| 驱动侧占用 | ~65 ms 的 SPI 与加锁时间，摊在 300 ms 内，跑在 kworker |
+| resume 耗时 | 112 ms（单发 115 ms）——没变慢 |
+| 中断增量 | 0（突发只是 6 次 sysfs 写，不产生中断） |
+| 与 resume 的交叠 | 只有第 1 对的 `raw 1` 落进 resume 尾部，`Resume end` 晚约 6.7 ms，仍在面板未亮、未出帧的窗口内 |
+
+参数在 `kernel-6.18/k618_tpraw.c` 顶部：`TPRAW_BURST`（连发几对，1 = 最省但快切会丢，3 =
+现在）、`TPRAW_BURST_MS`（间隔）、`TPRAW_SETTLE_MS`（一对内部 raw 1 → raw 0 的间隔）。
+
+想做更省的版本：先发 1 对，再数 300 ms 内 `brl_event_handler` 的调用数——健康空闲是 0/s，
+IC 还卡在 doze 时报文风暴 ~220/s（这正是启动路径 `tpraw_verify()` 用的判据），只有还在风暴时
+才补发第 2、3 对。判据在“用户已经按住屏幕”时会把正常报点误判成风暴，代价只是多发一对。
+
+
 
 
 
