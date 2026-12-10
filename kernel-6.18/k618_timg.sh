@@ -43,7 +43,8 @@ PO="$PO deny_panic_ms=0 deny_wait_ms=0"
 [ -n "${RET_WATCH:-}" ] && PO="$PO ret_watch=$RET_WATCH${RET_WATCH_AT_MS:+ ret_watch_at_ms=$RET_WATCH_AT_MS}${RET_WATCH_MAX:+ ret_watch_max=$RET_WATCH_MAX}${DRM_DBG_MASK:+ drm_dbg_mask=$DRM_DBG_MASK}${DRM_DBG_FRAMES:+ drm_dbg_frames=$DRM_DBG_FRAMES}${DRM_DBG_WINDOWS:+ drm_dbg_windows=$DRM_DBG_WINDOWS}"
 
 
-PO="$PO log_part=rawdump log_from=metadata log_start_ms=${LOG_START_MS:-300} log_poll_ms=${LOG_POLL_MS:-20}"
+[ -z "${LOG_PART-rawdump}" ] || PO="$PO log_part=${LOG_PART-rawdump}"
+PO="$PO log_from=metadata log_start_ms=${LOG_START_MS:-300} log_poll_ms=${LOG_POLL_MS:-20}"
 PO="$PO log_every_ms=${LOG_EVERY_MS:-2000}"
 PO="$PO log_slot_kb=4096 log_buf_kb=4096"
 
@@ -302,6 +303,31 @@ if [ -n "$BA" ] && [ "${DEVICES:-1}" != 0 ]; then
 	echo "devices: the 13 Ultra's PM8008 and ToF drivers into the batch"
 fi
 
+
+# Keep the tested K70 audio order at the end of the existing batch, after k618_adsp.
+# Stock vendor_dlkm can name the same modules in a different order.
+if [ -n "${VERMEER_AUDIO_DIR:-}" ]; then
+	[ -n "$BA" ] || { echo 'VERMEER_AUDIO_DIR requires STAGE2 and BATCH'; exit 1; }
+	audio="$D/k618_vermeer_audio.load"
+	filtered="$VERMEER_AUDIO_DIR/stage2-base.load"
+	awk '
+	    function key(s) {
+	        sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s)
+	        sub(/^.*\//, "", s); gsub(/-/, "_", s)
+	        return s
+	    }
+	    NR == FNR { if ($0 !~ /^#/ && $0 != "") audio[key($0)] = 1; next }
+	    !(key($0) in audio)
+	' "$audio" "$S2" > "$filtered"
+	S2=$filtered
+	while IFS= read -r m; do
+		case "$m" in ''|'#'*) continue;; esac
+		f="$VERMEER_AUDIO_DIR/$m"
+		[ -s "$f" ] || { echo "Missing K70 audio module: $f"; exit 1; }
+		XM="$XM $f"
+		BO="$BO ${m%.ko}"
+	done < "$audio"
+fi
 
 [ -n "${MODOPTS:-}" ] && PO="$PO;$MODOPTS"
 [ -n "$S2" ] && TPMODS=${TPMODS:-1}		# a second-stage list needs the techpack modules in

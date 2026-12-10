@@ -153,6 +153,9 @@ if [ -n "${GOODIX_FW_DIR:-}" ] && [ -d "$GOODIX_FW_DIR" ]; then
 	cp $GOODIX_FW_DIR/goodix_cfg_group_*.bin $T/rd/lib/firmware/ || exit 1
 	echo "goodix cfg: $(ls $T/rd/lib/firmware | tr '\n' ' ')"
 fi
+if [ -n "${VERMEER_AUDIO_DIR:-}" ]; then
+	install -Dm0644 "$VERMEER_AUDIO_DIR/aw882xx_acf.bin" "$T/rd/lib/firmware/aw882xx_acf.bin" || exit 1
+fi
 sed -e 's|kernel/|/lib/modules/|g' $M/modules.dep > $T/rd/lib/modules/modules.dep
 cp $M/modules.alias $M/modules.softdep $T/rd/lib/modules/
 cp $STOCK/modules.blocklist $T/rd/lib/modules/
