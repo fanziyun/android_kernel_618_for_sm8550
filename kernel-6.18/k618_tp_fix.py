@@ -1171,6 +1171,85 @@ EDITS += [
      "\t.max_bw_counter_limit  = 0xFF,\n",
      "\t.max_bw_counter_limit  = 0xFF,\n"
      "\t.ubwc_clients_mask     = 0x33,\t/* k618: the clients with ubwc_regs (0, 1, 4, 5) */\n"),
+    # The K70 HAL lays out FD NV12 buffers using plane_stride (e.g. 852 bytes).
+    # Use that pitch as the stock 5.15 driver did, so the VFE writes within each plane.
+    ("camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_bus/cam_vfe_bus_ver3.c",
+     "#include <linux/ratelimit.h>\n#include <linux/slab.h>\n",
+     "#include <linux/of.h>\n#include <linux/ratelimit.h>\n#include <linux/slab.h>\n"),
+    ("camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_bus/cam_vfe_bus_ver3.c",
+     "\tstruct cam_vfe_bus_ver3_hw_info       *bus_hw_info;\n};",
+     "\tstruct cam_vfe_bus_ver3_hw_info       *bus_hw_info;\n"
+     "\tbool                                   k618_fd_plane_stride;\n};"),
+    ("camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_bus/cam_vfe_bus_ver3.c",
+     "\tvfe_bus_local->bus_priv = bus_priv;\n\n",
+     "\tvfe_bus_local->bus_priv = bus_priv;\n\n"
+     "\tif (of_device_is_compatible(soc_info->dev->of_node, \"qcom,vfe780\")) {\n"
+     "\t\tstruct device_node *root = of_find_node_by_path(\"/\");\n"
+     "\t\tconst char *model;\n\n"
+     "\t\tif (root && !of_property_read_string(root, \"model\", &model))\n"
+     "\t\t\tbus_priv->k618_fd_plane_stride =\n"
+     "\t\t\t\t!strcmp(model, \"Qualcomm Technologies, Inc. 8550 vermeer\");\n"
+     "\t\tof_node_put(root);\n"
+     "\t}\n\n"),
+    ("camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_bus/cam_vfe_bus_ver3.c",
+     "\t\tval = stride;\n"
+     "\t\tCAM_DBG(CAM_ISP, \"VFE:%u io config stride val %u wm config stride: %u\",\n"
+     "\t\t\tbus_priv->common_data.core_index, val, cfg->stride);\n"
+     "\t\tval = ALIGNUP(val, 16);\n"
+     "\t\tif (val != stride)\n"
+     "\t\t\tCAM_DBG(CAM_ISP, \"VFE:%u Warning unaligned stride %u expected %u\",\n"
+     "\t\t\t\tbus_priv->common_data.core_index, stride, val);\n\n"
+     "\t\tif (cfg->stride != 0)\n"
+     "\t\t\tval = cfg->stride;\n",
+     "\t\tCAM_DBG(CAM_ISP, \"VFE:%u io config stride val %u wm config stride: %u\",\n"
+     "\t\t\tbus_priv->common_data.core_index, stride, cfg->stride);\n"
+     "\t\t/* The K70 HAL allocates FD NV12 planes with this pitch. */\n"
+     "\t\tif (bus_priv->k618_fd_plane_stride && !update_buf->use_scratch_cfg &&\n"
+     "\t\t    vfe_out_data->out_type == CAM_VFE_BUS_VER3_VFE_OUT_FD &&\n"
+     "\t\t    vfe_out_data->secure_mode == CAM_SECURE_MODE_NON_SECURE &&\n"
+     "\t\t    io_cfg->format == CAM_FORMAT_NV12) {\n"
+     "\t\t\tval = stride;\n"
+     "\t\t} else {\n"
+     "\t\t\tval = ALIGNUP(stride, 16);\n"
+     "\t\t\tif (val != stride)\n"
+     "\t\t\t\tCAM_DBG(CAM_ISP, \"VFE:%u Warning unaligned stride %u expected %u\",\n"
+     "\t\t\t\t\tbus_priv->common_data.core_index, stride, val);\n\n"
+     "\t\t\tif (cfg->stride != 0)\n"
+     "\t\t\t\tval = cfg->stride;\n"
+     "\t\t}\n"),
+    # The K70 ultrawide and its EEPROM request a nominal 2.700 V from LDO3.
+    # The original WL2868C driver programs 2.704 V on that rail.
+    ("camera-kernel/drivers/cam_utils/cam_soc_util.c",
+     "static int cam_soc_util_get_dt_regulator_info\n",
+     "static void k618_fix_vermeer_cam_vana(struct cam_hw_soc_info *soc_info)\n{\n"
+     "\tstruct device_node *node = soc_info->dev->of_node;\n"
+     "\tstruct device_node *root, *supply;\n"
+     "\tbool matches;\n"
+     "\tint index;\n\n"
+     "\tindex = of_property_match_string(node, \"regulator-names\", \"cam_vana\");\n"
+     "\tif (index < 0 || index >= soc_info->num_rgltr ||\n"
+     "\t    soc_info->rgltr_min_volt[index] != 2700000 ||\n"
+     "\t    soc_info->rgltr_max_volt[index] != 2700000)\n"
+     "\t\treturn;\n\n"
+     "\troot = of_find_node_by_path(\"/\");\n"
+     "\tmatches = root && of_property_match_string(root, \"model\",\n"
+     "\t\t\"Qualcomm Technologies, Inc. 8550 vermeer\") == 0;\n"
+     "\tof_node_put(root);\n"
+     "\tif (!matches)\n"
+     "\t\treturn;\n\n"
+     "\tsupply = of_parse_phandle(node, \"cam_vana-supply\", 0);\n"
+     "\tmatches = supply && of_property_match_string(supply, \"regulator-name\", \"fan53870-l3\") == 0;\n"
+     "\tof_node_put(supply);\n"
+     "\tif (!matches)\n"
+     "\t\treturn;\n\n"
+     "\tsoc_info->rgltr_min_volt[index] = 2704000;\n"
+     "\tsoc_info->rgltr_max_volt[index] = 2704000;\n"
+     "}\n\n"
+     "static int cam_soc_util_get_dt_regulator_info\n"),
+    ("camera-kernel/drivers/cam_utils/cam_soc_util.c",
+     "\trc = of_property_read_u32_array(of_node, \"rgltr-load-current\",\n",
+     "\tk618_fix_vermeer_cam_vana(soc_info);\n\n"
+     "\trc = of_property_read_u32_array(of_node, \"rgltr-load-current\",\n"),
     # --- 10. "M1 QUEUE_OVER_UNDER_FLOW OR CMD ERROR" during the OIS firmware download, after which
     # the master stays in error and the sensors' init writes on it time out (-110). 6.12 sends
     # MSM_CCI_I2C_WRITE_BURST through a new path paced by queue-threshold interrupts; kalama's CCI
@@ -5979,6 +6058,66 @@ EDITS += [
      "\t\tcsiphy_dev->is_divisor_32_comp = true;\n"
      "\t\tcsiphy_dev->clk_lane = 0;\n"
      "\t} else if (of_device_is_compatible(soc_info->dev->of_node, \"qcom,csiphy-v2.1.2\")) {\n"),
+    # The K70's CSIPHY3 uses the stock N11 D-PHY values on its data and clock lanes.
+    # The clock lane still gets 0x80 at 0x00 from the shared clock-specific table.
+    ("camera-kernel/drivers/cam_sensor_module/cam_csiphy/include/cam_csiphy_2_1_2_hwreg.h",
+     "struct csiphy_ctrl_t ctrl_reg_2_1_2 = {",
+     "/* Redmi K70 N11 D-PHY tuning for the macro camera. */\n"
+     "static struct csiphy_reg_t csiphy_2ph_v2_1_2_reg_n11[] = {\n"
+     "\t{0x0094, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x00A0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0090, 0x0f, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0098, 0x08, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0094, 0x07, 0x01, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0030, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0028, 0x0A, 0x00, CSIPHY_2PH_SEC_CLK_LN_SETTINGS},\n"
+     "\t{0x0000, 0x92, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0038, 0xFE, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x002C, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0034, 0x0F, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x001C, 0x0A, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0014, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x003C, 0xB8, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0004, 0x0D, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0020, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0008, 0x10, 0x00, CSIPHY_SETTLE_CNT_LOWER_BYTE},\n"
+     "\t{0x0010, 0x62, 0x00, CSIPHY_DEFAULT_PARAMS},\n"
+     "\t{0x0094, 0xD7, 0x00, CSIPHY_SKEW_CAL},\n"
+     "\t{0x005C, 0x04, 0x00, CSIPHY_SKEW_CAL},\n"
+     "\t{0x0060, 0xBD, 0x00, CSIPHY_SKEW_CAL},\n"
+     "\t{0x0064, 0x7F, 0x00, CSIPHY_SKEW_CAL},\n"
+     "};\n\n"
+     "static struct csiphy_ctrl_t ctrl_reg_2_1_2_n11 = {\n"
+     "\t.csiphy_common_reg = csiphy_common_reg_2_1_2,\n"
+     "\t.csiphy_2ph_reg = csiphy_2ph_v2_1_2_reg_n11,\n"
+     "\t.csiphy_2ph_clk_ln_reg = csiphy_2ph_v2_1_2_clk_ln_reg,\n"
+     "\t.csiphy_3ph_reg = csiphy_3ph_v2_1_2_reg,\n"
+     "\t.csiphy_reg = &csiphy_v2_1_2,\n"
+     "\t.csiphy_irq_reg = csiphy_irq_reg_2_1_2,\n"
+     "\t.csiphy_reset_enter_regs = csiphy_reset_enter_reg_2_1_2,\n"
+     "\t.csiphy_reset_exit_regs = csiphy_reset_exit_reg_2_1_2,\n"
+     "\t.csiphy_lane_config_reg = csiphy_lane_en_reg_2_1_2,\n"
+     "\t.csiphy_ln_offsets[DPHY_DATA_LANE_POS_0] = 0x0000,\n"
+     "\t.csiphy_ln_offsets[DPHY_DATA_LANE_POS_1] = 0x0400,\n"
+     "\t.csiphy_ln_offsets[DPHY_DATA_LANE_POS_2] = 0x0800,\n"
+     "\t.csiphy_ln_offsets[DPHY_DATA_LANE_POS_3] = 0x0C00,\n"
+     "\t.csiphy_ln_offsets[DPHY_CLOCK_LANE_POS] = 0x0E00,\n"
+     "\t.csiphy_ln_offsets[CPHY_LANE_POS_0] = 0x0200,\n"
+     "\t.csiphy_ln_offsets[CPHY_LANE_POS_1] = 0x0600,\n"
+     "\t.csiphy_ln_offsets[CPHY_LANE_POS_2] = 0x0A00,\n"
+     "\t.data_rates_settings_table = &data_rate_delta_table_2_1_2,\n"
+     "\t.csiphy_bist_reg = &bist_setting_2_1_2,\n"
+     "\t.getclockvoting = get_clk_voting_dynamic,\n"
+     "};\n\n"
+     "struct csiphy_ctrl_t ctrl_reg_2_1_2 = {"),
+    ("camera-kernel/drivers/cam_sensor_module/cam_csiphy/cam_csiphy_soc.c",
+     "\t} else if (of_device_is_compatible(soc_info->dev->of_node, \"qcom,csiphy-v2.1.2-m1\")) {\n",
+     "\t} else if (of_device_is_compatible(soc_info->dev->of_node, \"qcom,csiphy-v2.1.2-n11\")) {\n"
+     "\t\tcsiphy_dev->ctrl_reg = &ctrl_reg_2_1_2_n11;\n"
+     "\t\tcsiphy_dev->hw_version = CSIPHY_VERSION_V212;\n"
+     "\t\tcsiphy_dev->is_divisor_32_comp = true;\n"
+     "\t\tcsiphy_dev->clk_lane = 0;\n"
+     "\t} else if (of_device_is_compatible(soc_info->dev->of_node, \"qcom,csiphy-v2.1.2-m1\")) {\n"),
 ]
 
 

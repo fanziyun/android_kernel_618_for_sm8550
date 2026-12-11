@@ -1,6 +1,6 @@
 #!/bin/bash
 # k618_tp.sh [jobs] [name ...]: Qualcomm's techpack driver repos (display, GPU, camera, audio, video,
-# WLAN, crypto, IPA ...) built as external modules against our GKI 6.12 and the soc tree, for kalama.
+# WLAN, crypto, IPA ...) built as external modules against our 6.18 GKI and SM8550 SoC tree.
 #
 # Each repo is laid out for `make -C <kernel> M=<dir> modules <ROOT>=<dir>`, which is how Qualcomm's
 # own Android.mk path builds them; its Kbuild then picks the chipset's configuration from

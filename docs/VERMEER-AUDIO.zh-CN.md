@@ -1,4 +1,4 @@
-# Redmi K70：6.18 音频
+# Redmi K70 的 6.18 音频和相机
 
 此方案只用于 Redmi K70（`vermeer`）。它新增独立的临时引导镜像，不改变小米 13 Pro 的默认构建或安装包。
 
@@ -24,6 +24,55 @@ bash scripts/run-limited.sh build-vermeer-audio \
 默认下载固定的 MiCode 源码归档并校验 SHA-256；离线环境可以把同一归档路径作为第五个参数。输出为 `dist/vermeer-audio/boot.img` 和 `boot.sha256`，构建不会连接手机或刷写。实机试用前先确认 `fastboot getvar product` 返回 `vermeer`，只用 `fastboot boot dist/vermeer-audio/boot.img` 临时启动。
 
 设置 `VERMEER_TAG=display-test` 时，产物写入 `dist/vermeer-audio/display-test/`。使用 `CONT_SPLASH=0` 可让 DSI 走完整的面板初始化，用 `BL_LEVEL` 可指定完整初始化时的 DCS 亮度，默认 `0` 由面板与背光配置决定。
+
+## 首次试机时重建相机 GPU 缓存
+
+相机模块随临时镜像加载。这套 K70 ROM 留下的旧 `gpukernelcache.qti.aisw` 曾在 6.18 下导致相机服务在 `libSNPE.so` 中崩溃。R5 的预览、切镜和录像测试使用的是在 6.18 下重建的缓存。
+
+临时启动 6.18 并解锁后，先关闭所有使用相机的应用。运行 `adb shell`，再运行 `su` 进入手机的 root shell，执行以下命令保留旧缓存。若 `.pre-k618` 已存在，保留该备份，直接验证当前缓存或按下文回滚。
+
+```sh
+(
+    set -eu
+    cache=/data/vendor/camera/gpukernelcache.qti.aisw
+    backup=${cache}.pre-k618
+    [ "$(getprop ro.product.device)" = vermeer ]
+    case "$(uname -r)" in 6.18.*) ;; *) exit 1 ;; esac
+    [ ! -e "$backup" ] && [ ! -L "$backup" ] || exit 1
+    [ ! -L "$cache" ] || exit 1
+    am force-stop --user 0 com.android.camera
+    if [ -e "$cache" ]; then
+        [ -f "$cache" ]
+        mv "$cache" "$backup"
+    fi
+    setprop ctl.restart vendor.camera-provider
+)
+```
+
+相机服务重启后，在手机上打开相机，让预览持续几秒。检查预览持续出帧并确认新缓存已生成。用以下命令查看缓存和算法初始化日志，确认本次打开相机对应的 `ALGO_IE_Init` 返回 `0`。
+
+```sh
+ls -l /data/vendor/camera/gpukernelcache.qti.aisw
+logcat -d -t 2000 -s MIALGO | grep ALGO_IE_Init
+```
+
+如需恢复旧缓存，重启回原厂内核并关闭所有使用相机的应用，在 root shell 运行以下命令。恢复后 `.pre-k618` 会移回原路径。
+
+```sh
+(
+    set -eu
+    cache=/data/vendor/camera/gpukernelcache.qti.aisw
+    backup=${cache}.pre-k618
+    [ "$(getprop ro.product.device)" = vermeer ]
+    [ -f "$backup" ] && [ ! -L "$backup" ] || exit 1
+    [ ! -e "$cache" ] || [ -f "$cache" ]
+    [ ! -L "$cache" ]
+    am force-stop --user 0 com.android.camera
+    mv -f "$backup" "$cache"
+    restorecon "$cache"
+    setprop ctl.restart vendor.camera-provider
+)
+```
 
 ## 实测范围
 

@@ -162,6 +162,9 @@ fi
 # into k618_load's batch only, after what they need, never into init's first-stage list, where one
 # module that will not load ends the boot. MADRID_ROOT: the unpacked firmware.
 XM=; BO=
+if [ "${VERMEER_CAMERA_PMIC:-0}" = 1 ]; then
+	EX="$EX $D/k618_wl2868c.c=wl2868c"
+fi
 if [ -n "${MADRID:-}" ]; then
 	[ -n "$BA" ] || { echo "MADRID needs the batch (STAGE2=1, BATCH=1)"; exit 1; }
 	MR=${MADRID_ROOT:-$NB/madrid-OS4.0.24.0.XEOCNXM}

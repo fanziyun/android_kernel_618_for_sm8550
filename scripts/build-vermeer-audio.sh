@@ -64,10 +64,10 @@ aw882xx_dlkm-y := src/aw882xx.o src/aw882xx_bin_parse.o src/aw882xx_calib.o \
                  src/aw882xx_monitor.o src/aw882xx_spin.o
 EOF
 
-bash "$port/k618_tp.sh" "$jobs" display audio bt
+bash "$port/k618_tp.sh" "$jobs" display audio bt dsp camera
 
-# The ROM's audioadsprpcd opens the legacy /dev/adsprpc-smd* nodes.
-EVA=0 bash "$port/k618_rpc515.sh" "$jobs"
+# The ROM's audio service and camera EVA driver use the legacy FastRPC ABI.
+EVA=1 bash "$port/k618_rpc515.sh" "$jobs"
 tp="$K618/vendor/qcom/opensource"
 # Copy only sources; never apply the board-specific patch to the shared audio tree.
 tar --exclude='*.ko' --exclude='*.o' --exclude='*.mod' --exclude='*.mod.c' \
