@@ -11,6 +11,8 @@ struct dsi_display;
 struct dsi_display_mode;
 struct dsi_panel;
 
+bool k618_mi_disp_is_n11(const struct dsi_panel *panel);
+
 /* create the char device + class + sysfs once; safe to call more than once */
 int  k618_mi_disp_init(void);
 void k618_mi_disp_exit(void);
@@ -32,6 +34,7 @@ void k618_mi_disp_event(int disp_id, u32 type, u32 len, u64 val);
 bool k618_mi_disp_bl_pre(struct dsi_panel *panel, u32 *bl_lvl);
 /* dsi_panel_switch(), before DSI_CMD_SET_TIMING_SWITCH: em bytes of the new mode for the current level */
 void k618_mi_disp_timing_switch(struct dsi_panel *panel);
+void k618_mi_disp_timing_switch_done(struct dsi_panel *panel, int rc);
 /* dsi_panel_send_qsync_on/off_dcs(), before the command */
 void k618_mi_disp_qsync(struct dsi_panel *panel, bool on);
 /* dsi_panel_set_nolp(), around DSI_CMD_SET_NOLP */

@@ -15,7 +15,7 @@
 # Output in $K618/boot-test: boot-618.img, the module list and what the first stage misses.
 # Needs AOSP's mkbootimg (tools/mkbootimg) in $MKB.
 . "$(dirname "$(readlink -f "$0")")/env.sh"
-OUT=$K618/boot-test
+OUT=$BOOT_OUT
 STOCK=${STOCK:-$NB/stockmods/vendor_boot/ramdisk0/lib/modules}
 MKB=${MKB:-$NB/home/mkbootimg}
 IB=${1:-$OUT/init_boot.img}
@@ -50,7 +50,7 @@ rm -rf $T $OUT/boot-618.img $OUT/marks.txt && mkdir -p $T/mods/lib/modules/$REL/
 MK=
 [ -n "$MARKS_AT" ] && MARKS=${MARKS:-1}
 if [ -n "$MARKS$PANICSIG$EXTRA" ]; then
-	MD=$K618/mark; rm -rf $MD; mkdir -p $MD; : > $MD/Kbuild
+	MD=$T/mark; mkdir -p "$MD"; : > "$MD/Kbuild"
 	if [ -n "$MARKS" ]; then
 		for i in $(seq -w 1 20); do cp $K618_DIR/k618_mark.c $MD/k618_mark$i.c; echo "obj-m += k618_mark$i.o" >> $MD/Kbuild; done
 	fi

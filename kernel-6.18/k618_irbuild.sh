@@ -17,8 +17,8 @@
 # KERNEL=$K618/out-gki-ir/arch/arm64/boot/Image (or REUSE_STAGE=1 to keep the same stage).
 set -e
 . "$(dirname "$(readlink -f "$0")")/env.sh"
-OI=$K618/out-gki-ir
-T=$K618/boot-test
+OI=$IR_OUT
+T=$BOOT_OUT
 CPIO=$T/initramfs.cpio
 [ -f $T/stage/overlay.cpio ] || { echo "no stage layer: run k618_bootimg.sh first"; exit 1; }
 # without initramfs_last the built-in layer would go FIRST and the bootloader's 5.15 lists over it
@@ -39,11 +39,11 @@ if [ ! -f $OI/.config ] || [ $O/vmlinux -nt $OI/.k618-copied ]; then
 fi
 # INITRAMFS_FORCE off: the bootloader's ramdisk is unpacked, then ours
 $W/common/scripts/config --file $OI/.config --set-str INITRAMFS_SOURCE $CPIO --disable INITRAMFS_FORCE
-$M olddefconfig > $OI/../gki-ir-config.log 2>&1
+$M olddefconfig > "$OI/k618-config.log" 2>&1
 grep -E '^CONFIG_(INITRAMFS_SOURCE|CMDLINE_EXTEND)=' $OI/.config
 ! grep -q '^CONFIG_INITRAMFS_FORCE=y' $OI/.config || { echo "INITRAMFS_FORCE is still on"; exit 1; }
 start=$(date +%s)
-$M -j${JOBS:-4} Image > $OI/../gki-ir-build.log 2>&1 || { tail -30 $OI/../gki-ir-build.log; echo "BUILD FAILED"; exit 1; }
+$M -j${JOBS:-4} Image > "$OI/k618-build.log" 2>&1 || { tail -30 "$OI/k618-build.log"; echo "BUILD FAILED"; exit 1; }
 echo "built in $(( $(date +%s) - start )) s"
 # vmlinux.symvers is written again at every link: the exports and CRCs of this vmlinux, against the
 # vmlinux lines of out-gki's Module.symvers (out-gki keeps no vmlinux.symvers of its own)

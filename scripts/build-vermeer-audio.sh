@@ -11,6 +11,12 @@ port="$PROJECT_ROOT/kernel-6.18"
 . "$port/env.sh"
 . "$PROJECT_ROOT/profiles/vermeer.env"
 
+dist="$PROJECT_ROOT/dist/vermeer-audio"
+if [ -n "${VERMEER_TAG:-}" ]; then
+  [[ "$VERMEER_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo 'Invalid VERMEER_TAG.' >&2; exit 2; }
+  dist="$dist/$VERMEER_TAG"
+fi
+
 STOCK=$(realpath -e -- "$1")
 STAGE2=$(realpath -e -- "$2")
 GOODIX_FW_DIR=$(realpath -e -- "$3")
@@ -26,6 +32,11 @@ compgen -G "$GOODIX_FW_DIR/goodix_cfg_group_*.bin" >/dev/null ||
   { echo 'Prepare inputs and build GKI, SM8550 SoC and Techpack modules first (see docs/VERMEER-AUDIO.zh-CN.md).' >&2; exit 2; }
 jobs=${JOBS:-4}
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo 'JOBS must be a positive integer.' >&2; exit 2; }
+
+# Keep the K70 stage and the kernel that embeds it outside the default build's directories.
+export BOOT_OUT="$K618/boot-test-vermeer" IR_OUT="$K618/out-gki-ir-vermeer" TAG=''
+exec {build_lock}>"$K618/.vermeer-audio.lock"
+flock "$build_lock"
 
 scratch=$(mktemp -d "$K618/vermeer-audio.XXXXXX")
 echo "K70 audio build directory: $scratch"
@@ -53,7 +64,7 @@ aw882xx_dlkm-y := src/aw882xx.o src/aw882xx_bin_parse.o src/aw882xx_calib.o \
                  src/aw882xx_monitor.o src/aw882xx_spin.o
 EOF
 
-bash "$port/k618_tp.sh" "$jobs" audio bt
+bash "$port/k618_tp.sh" "$jobs" display audio bt
 
 # The ROM's audioadsprpcd opens the legacy /dev/adsprpc-smd* nodes.
 EVA=0 bash "$port/k618_rpc515.sh" "$jobs"
@@ -105,10 +116,9 @@ install -m 0644 "$GOODIX_FW_DIR/aw882xx_acf.bin" "$scratch/modules/aw882xx_acf.b
 # Use the source-built IPC provider, not the Madrid firmware copy.
 MADRID=" $MADRID "
 export MADRID="${MADRID/ qcom_ipc_logging / }"
-export VERMEER_AUDIO_DIR="$scratch/modules" LOG_PART='' BATCH=1 IR=1 TAG=vermeer-audio
+export VERMEER_AUDIO_DIR="$scratch/modules" LOG_PART='' BATCH=1 IR=1
 bash "$port/k618_timg.sh" "$init_boot"
-dist="$PROJECT_ROOT/dist/$TAG"
 mkdir -p "$dist"
-install -m 0644 "$K618/boot-test/boot-618-$TAG.img" "$dist/boot.img"
+install -m 0644 "$BOOT_OUT/boot-618.img" "$dist/boot.img"
 (cd "$dist" && sha256sum boot.img > boot.sha256)
 echo "$dist/boot.img"

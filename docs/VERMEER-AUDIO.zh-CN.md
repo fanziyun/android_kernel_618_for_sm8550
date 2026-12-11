@@ -23,6 +23,8 @@ bash scripts/run-limited.sh build-vermeer-audio \
 
 默认下载固定的 MiCode 源码归档并校验 SHA-256；离线环境可以把同一归档路径作为第五个参数。输出为 `dist/vermeer-audio/boot.img` 和 `boot.sha256`，构建不会连接手机或刷写。实机试用前先确认 `fastboot getvar product` 返回 `vermeer`，只用 `fastboot boot dist/vermeer-audio/boot.img` 临时启动。
 
+设置 `VERMEER_TAG=display-test` 时，产物写入 `dist/vermeer-audio/display-test/`。使用 `CONT_SPLASH=0` 可让 DSI 走完整的面板初始化，用 `BL_LEVEL` 可指定完整初始化时的 DCS 亮度，默认 `0` 由面板与背光配置决定。
+
 ## 实测范围
 
 2026-12-11，K70 的 R3 实验镜像以 `fastboot boot` 启动：系统注册了 `kalama-mtp-snd-card`，`/sys/kernel/snd_card/card_state` 为 `1`，机主确认听到了左右声道测试的两段声音。开机动画由修复前约 129 秒降至 38.745 秒；未再观察到振动 HAL 因等待声卡而阻塞 90 多秒。

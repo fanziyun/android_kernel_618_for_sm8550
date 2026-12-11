@@ -126,6 +126,7 @@
 #include <linux/uidgid.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
+#include <drm/drm_print.h>
 #include <video/mipi_display.h>	/* MIPI_DSI_DCS_READ */
 
 #include "dsi_display.h"
@@ -212,15 +213,17 @@
 /* the 13 Ultra's and the 13's panels ("\0\0M1\0B\2\0" and "\0\0M3\08\f\0") */
 #define K618_M1_PANEL_ID 0x00004D3100420200ULL
 #define K618_M3_PANEL_ID 0x00004D3300380C00ULL
-/*
- * Redmi K70 / vermeer's n11 panel ("\0\0n11\0B\2\0", 42 02 0a): a 42 02 DDIC like the 13 Ultra's
- * but with 3840 Hz PWM, so its low-brightness families are the mi,mdss-dsi-16pulse-command /
- * mi,mdss-dsi-32pulse-command sets that this port does not send (its em-cycle switching would need
- * its own tables). Everything the generic path uses -- 51h levels, doze, local HBM, flat mode --
- * is in its DT exactly as for the other panels; only the PWM-mode switch is left to the DDIC default
- * (3-pulse), which is also where stock leaves it when mi,panel-em-cycle is not set up.
- */
+/* Redmi K70 N11 (42 02 0a), with its own 16/32-pulse emission modes. */
 #define K618_N11_PANEL_ID 0x00004E313100420200ULL
+
+bool k618_mi_disp_is_n11(const struct dsi_panel *panel)
+{
+	u64 id;
+
+	return panel && panel->panel_of_node &&
+	       !of_property_read_u64(panel->panel_of_node, "mi,panel-id", &id) &&
+	       id == K618_N11_PANEL_ID;
+}
 
 /* 1: switch the 1920 Hz PWM like stock; 0: never send em-cycle commands */
 static bool em_cycle = true;
@@ -733,6 +736,20 @@ struct k618_m1_timing {
 	u8 cfg26[2];		/* mi,mdss-flat-status-control-gamma-26-cfg <a b> */
 };
 
+static const struct {
+	u8 reg;
+	const char *prop;
+} k618_n11_gamma_regs[] = {
+	{ 0x26, "mi,mdss-flat-status-control-gamma-26-cfg" },
+	{ 0xc0, "mi,mdss-flat-status-control-gamma-C0-cfg" },
+	{ 0xdf, "mi,mdss-flat-status-control-gamma-DF-cfg" },
+};
+
+struct k618_n11_timing {
+	u8 flat_gamma[ARRAY_SIZE(k618_n11_gamma_regs)][2];
+	u8 valid_regs;
+};
+
 struct k618_bl {
 	struct dsi_panel *panel;	/* the panel the tables below were read for */
 	bool parsed;
@@ -765,7 +782,14 @@ struct k618_bl {
 	/* the 13 (M3) and 13 Ultra (M1) panels; the DT-driven parts apply to any panel with the DT */
 	bool is_m1;
 	bool is_m3;
-	bool is_n11;		/* vermeer's 42 02 0a: generic paths, log only (see K618_N11_PANEL_ID) */
+	bool is_n11;
+	bool n11_flat_default;
+	bool n11_flat;
+	bool n11_gamma_pending;
+	u8 n11_pulses;		/* zero until the emission mode is known */
+	u32 n11_pwm_threshold;
+	ktime_t n11_last_switch;
+	struct k618_n11_timing n11t[K618_TIMINGS];
 	bool direct;		/* this write is one stock sends past is_backlight_set_skip() */
 	bool need_fod_anim;	/* mi,need-fod-animal-in-normal-enabled (stock panel+0xa04) */
 	u32 normal_to_aod_51;	/* mi,normal-to-aod-doze-51reg-update-value (stock panel+0x9f8) */
@@ -993,6 +1017,11 @@ static void k618_bl_parse(struct k618_bl *b, struct dsi_panel *panel)
 	b->is_m1 = panel_id == K618_M1_PANEL_ID;
 	b->is_m3 = panel_id == K618_M3_PANEL_ID;
 	b->is_n11 = panel_id == K618_N11_PANEL_ID;
+	if (b->is_n11) {
+		of_property_read_u32(np, "mi,panel-3840pwm-dbv-threshold", &b->n11_pwm_threshold);
+		b->n11_flat_default = of_property_read_bool(np, "mi,flatmode-default-on-enabled");
+		b->n11_flat = b->n11_flat_default;
+	}
 	b->need_fod_anim = of_property_read_bool(np, "mi,need-fod-animal-in-normal-enabled");
 	of_property_read_u32(np, "mi,normal-to-aod-doze-51reg-update-value", &b->normal_to_aod_51);
 	k618_dc_parse(b, np);
@@ -1018,6 +1047,20 @@ static void k618_bl_parse(struct k618_bl *b, struct dsi_panel *panel)
 			k618_upd_parse(&b->upd[cell][i], child, k618_upd_map[i].prop);
 		if (b->is_m1)
 			k618_m1_parse_timing(&b->m1t[cell], child);
+		if (b->is_n11) {
+			struct k618_n11_timing *t = &b->n11t[cell];
+			u32 v[2];
+
+			for (i = 0; i < ARRAY_SIZE(k618_n11_gamma_regs); i++) {
+				if (of_property_read_u32_array(child, k618_n11_gamma_regs[i].prop,
+							       v, ARRAY_SIZE(v)) ||
+				    v[0] > U8_MAX || v[1] > U8_MAX)
+					continue;
+				t->flat_gamma[i][0] = v[0];
+				t->flat_gamma[i][1] = v[1];
+				t->valid_regs |= BIT(i);
+			}
+		}
 	}
 	of_node_put(timings);
 
@@ -1029,8 +1072,8 @@ static void k618_bl_parse(struct k618_bl *b, struct dsi_panel *panel)
 		pr_info("%s: 13 Ultra panel, lhbm calibration %s\n", panel->name,
 			b->m1_lhbm_valid ? "from smem" : "as parsed");
 	if (b->is_n11)
-		pr_info("%s: vermeer's n11 panel (42 02 0a), generic brightness/doze/local-HBM paths\n",
-			panel->name);
+		pr_info("%s: N11 3840 Hz PWM threshold %u, Flat Mode default %u\n",
+			panel->name, b->n11_pwm_threshold, b->n11_flat_default);
 	if (b->lhbm_alpha)
 		pr_info("%s: local-HBM alpha control of the AA area\n", panel->name);
 	if (b->dc_enabled)
@@ -1593,6 +1636,7 @@ static void k618_switch_locked(struct dsi_panel *p, const char *why)
 
 	k618_mi_disp_timing_switch(p);
 	rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_TIMING_SWITCH, false);
+	k618_mi_disp_timing_switch_done(p, rc);
 	if (rc)
 		pr_err("%s: timing switch after %s: %d\n", p->name, why, rc);
 	else
@@ -1858,6 +1902,80 @@ out:
 	return rc;
 }
 
+/* The full sets cross DBV 98/99 in order. First light and FOD use the B2-only sets. */
+static void k618_n11_pwm(struct k618_bl *b, struct dsi_panel *p, u32 bl, bool fod_transition)
+{
+	enum dsi_cmd_set_type type;
+	bool no51;
+	u8 pulses;
+	int rc;
+
+	if (!b->n11_pwm_threshold || !bl || b->bid <= 0 ||
+	    !p->panel_initialized || !p->cur_mode || !p->cur_mode->priv_info)
+		return;
+	pulses = bl <= b->n11_pwm_threshold ? 32 : 16;
+	if (b->n11_pulses == pulses && !fod_transition)
+		return;
+
+	no51 = fod_transition || !b->n11_pulses;
+	if (pulses == 32)
+		type = no51 ? DSI_CMD_SET_MI_32PULSE_NO51 : DSI_CMD_SET_MI_32PULSE;
+	else
+		type = no51 ? DSI_CMD_SET_MI_16PULSE_NO51 : DSI_CMD_SET_MI_16PULSE;
+	if (!p->cur_mode->priv_info->cmd_sets[type].count)
+		return;
+	rc = dsi_panel_tx_cmd_set(p, type, false);
+	if (rc) {
+		b->n11_pulses = 0;
+		pr_warn_ratelimited("%s: N11 %u-pulse at DBV %u failed: %d\n",
+				    p->name, pulses, bl, rc);
+		return;
+	}
+	b->n11_pulses = pulses;
+	DRM_DEBUG("%s: N11 %u-pulse%s at DBV %u\n", p->name, pulses,
+		  no51 ? " no51" : "", bl);
+}
+
+static void k618_n11_gamma_update(struct k618_bl *b, struct dsi_panel *p)
+{
+	u32 frame_us;
+	int rc;
+
+	if (!b->n11_gamma_pending || b->panel_state != K618_PANEL_STATE_ON ||
+	    !p->cur_mode || !p->cur_mode->priv_info ||
+	    !p->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_MI_AUTO_UPDATE_GAMMA].count)
+		return;
+	if (b->last_fps && b->n11_last_switch) {
+		frame_us = USEC_PER_SEC / b->last_fps;
+		if (ktime_us_delta(ktime_get(), b->n11_last_switch) <= frame_us)
+			usleep_range(frame_us, frame_us + 10);
+	}
+	rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_AUTO_UPDATE_GAMMA, false);
+	if (rc) {
+		pr_warn_ratelimited("%s: N11 gamma update failed: %d\n", p->name, rc);
+		return;
+	}
+	b->n11_gamma_pending = false;
+	DRM_DEBUG("%s: N11 gamma update at %u Hz\n", p->name, b->last_fps);
+}
+
+/* Stock rewrites 26h, C0h and DFh in the new timing with its current Flat Mode values. */
+static void k618_n11_timing_gamma(struct k618_bl *b, struct dsi_panel *p)
+{
+	const struct k618_n11_timing *t;
+	unsigned int i;
+
+	if (!p->cur_mode || p->cur_mode->mode_idx >= K618_TIMINGS)
+		return;
+	t = &b->n11t[p->cur_mode->mode_idx];
+	for (i = 0; i < ARRAY_SIZE(k618_n11_gamma_regs); i++) {
+		if (!(t->valid_regs & BIT(i)))
+			continue;
+		k618_patch_reg(b, p, K618_UPD_TIMING_SWITCH, k618_n11_gamma_regs[i].reg,
+			       &t->flat_gamma[i][!b->n11_flat], 1, false);
+	}
+}
+
 /* ---- hooks dsi_panel.c calls (panel_lock held) ---- */
 
 bool k618_mi_disp_bl_pre(struct dsi_panel *panel, u32 *bl_lvl)
@@ -1901,6 +2019,10 @@ bool k618_mi_disp_bl_pre(struct dsi_panel *panel, u32 *bl_lvl)
 		/* stock dsi_panel_update_backlight() 0x15a0f0: the 13 Ultra's sets go before 51h */
 		if (b->is_m1)
 			k618_m1_dbi(b, panel, bl);
+		if (b->is_n11 && !b->in_lp && (b->direct || !k618_fod_lit(b, id))) {
+			k618_n11_pwm(b, panel, bl, false);
+			k618_n11_gamma_update(b, panel);
+		}
 		return true;
 	}
 	/*
@@ -1945,9 +2067,21 @@ void k618_mi_disp_timing_switch(struct dsi_panel *panel)
 			k618_m1_dbi(b, panel, b->last_bl);
 		}
 	}
+	if (b->is_n11)
+		k618_n11_timing_gamma(b, panel);
 	k618_em_update(b, panel, K618_UPD_TIMING_SWITCH, b->last_bl);
 	k618_last_fps(b, panel);
 	k618_hw_fps(panel);	/* stock dsi_display_set_mode(): the new mode's rate */
+}
+
+void k618_mi_disp_timing_switch_done(struct dsi_panel *panel, int rc)
+{
+	struct k618_bl *b = k618_bl_get(panel);
+
+	if (!b || !b->is_n11 || rc)
+		return;
+	b->n11_last_switch = ktime_get();
+	b->n11_gamma_pending = true;
 }
 
 /*
@@ -2062,6 +2196,7 @@ void k618_mi_disp_post_lp(struct dsi_panel *panel, int rc)
 	if (!b || rc)
 		return;
 	b->in_lp = true;
+	b->n11_pulses = 0;
 	k618_doze_send(b, panel);
 }
 
@@ -2078,7 +2213,7 @@ void k618_mi_disp_pre_nolp(struct dsi_panel *panel)
 	u32 lvl;
 	u8 dbv[2];
 
-	if (!b || !b->is_m2)
+	if (!b || (!b->is_m2 && !b->is_n11))
 		return;
 	lvl = k618_in_doze(b) ? k618_doze_dbv(b) : b->last_bl;
 	if (!lvl)
@@ -2100,6 +2235,10 @@ void k618_mi_disp_post_nolp(struct dsi_panel *panel, int rc)
 		from_doze = k618_in_doze(b);
 		b->in_lp = false;
 		b->panel_state = K618_PANEL_STATE_ON;
+		if (b->is_n11) {
+			b->n11_pulses = 0;
+			b->n11_gamma_pending = true;
+		}
 		if (b->is_m2) {
 			b->em_16p = true;
 			/*
@@ -2129,6 +2268,9 @@ void k618_mi_disp_panel_off(struct dsi_panel *panel)
 	if (!b)
 		return;
 	b->em_16p = false;
+	b->n11_pulses = 0;
+	b->n11_gamma_pending = false;
+	b->n11_last_switch = 0;
 	b->qsync_on = false;
 	b->hbm_on = false;
 	b->last_bl = 0;
@@ -2293,6 +2435,14 @@ static int k618_flat(struct dsi_display *d, int val)
 		k618_m1_gamma(b, p, val == 1 ? K618_M1_FLAT_ON : K618_M1_FLAT_OFF);
 	rc = dsi_panel_tx_cmd_set(p, val == 1 ? DSI_CMD_SET_MI_FLAT_MODE_ON :
 				  DSI_CMD_SET_MI_FLAT_MODE_OFF, false);
+	if (!rc && b && b->is_n11) {
+		rc = dsi_panel_tx_cmd_set(p, val == 1 ? DSI_CMD_SET_MI_FLAT_MODE_ON_SEC :
+					  DSI_CMD_SET_MI_FLAT_MODE_OFF_SEC, false);
+		if (!rc) {
+			b->n11_flat = val == 1;
+			DRM_DEBUG("%s: N11 Flat Mode %u (both sets)\n", p->name, b->n11_flat);
+		}
+	}
 out:
 	mutex_unlock(&p->panel_lock);
 	return rc;
@@ -2841,6 +2991,8 @@ static int k618_lhbm(struct dsi_display *d, int state)
 
 	switch (state) {
 	case LOCAL_HBM_NORMAL_WHITE_1000NIT:
+		if (b->is_n11)
+			k618_n11_pwm(b, p, b->last_bl, true);
 		/*
 		 * stock: bl_max in HBM (M3: the last level), the doze level's dbv in AOD, else the
 		 * last level -- into the 3-pulse command's 51h; the 16-pulse twin has no
@@ -2862,6 +3014,8 @@ static int k618_lhbm(struct dsi_display *d, int state)
 		break;
 	case LOCAL_HBM_NORMAL_WHITE_110NIT:
 	case LOCAL_HBM_NORMAL_GREEN_500NIT:
+		if (b->is_n11)
+			k618_n11_pwm(b, p, b->last_bl, true);
 		type = k618_lhbm_cmd(state, b->em_16p);
 		k618_m1_lhbm(b, p, state, type);
 		if (alpha)
@@ -2895,6 +3049,8 @@ static int k618_lhbm(struct dsi_display *d, int state)
 			else
 				k618_bl_direct(p, b->last_bl);
 		}
+		if (b->is_n11)
+			k618_n11_pwm(b, p, b->last_bl, true);
 		if (b->hbm_on) {
 			/* back to the global HBM: off-to-hbm (63) with 51h = the last level */
 			k618_dbv2(dbv, b->last_bl);
@@ -3360,6 +3516,10 @@ void k618_mi_disp_panel_on(struct dsi_panel *panel)
 	b = k618_bl_get(panel);   /* dsi_panel_enable() holds panel_lock */
 	if (b) {
 		k618_first_reads(b, panel);
+		if (b->is_n11) {
+			b->n11_flat = b->n11_flat_default;
+			mi->feature_val[id][DISP_FEATURE_FLAT_MODE] = b->n11_flat;
+		}
 		if (b->is_m1) {
 			/* stock dsi_panel_enable() 0x163f44: both caches cleared, the next 51h sends both */
 			b->m1_skip = b->m1_dbi = DSI_CMD_SET_MAX;
@@ -3390,6 +3550,8 @@ void k618_mi_disp_splash(struct dsi_panel *panel)
 	b = k618_bl_get(panel);
 	if (b) {
 		k618_first_reads(b, panel);
+		if (b->is_n11)
+			g_mi->feature_val[k618_panel_id(panel)][DISP_FEATURE_FLAT_MODE] = b->n11_flat;
 		if (b->is_m1)
 			k618_m1_doze_gamma(b, panel);
 	}
@@ -3412,6 +3574,8 @@ void k618_mi_disp_bl(struct dsi_panel *panel, u32 bl_lvl)
 	if (b) {
 		b->last_bl = b->pre_done ? b->req_bl : bl_lvl;
 		b->pre_done = false;
+		if (!b->last_bl)
+			b->n11_pulses = 0;
 		/* the 42 02 0b: the first level after the fingerprint area went off (k618_lhbm_dimming) */
 		if (b->lhbm_dimming && b->last_bl && !k618_fod_lit(b, k618_panel_id(panel)))
 			k618_lhbm_dimming(b, panel);

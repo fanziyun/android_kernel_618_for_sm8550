@@ -4,6 +4,7 @@
 set -eu
 D=$(dirname "$(readlink -f "$0")")
 . "$D/env.sh"
+mkdir -p "$BOOT_OUT"
 
 
 if [ "${GUARD:-0}" = 1 ]; then
@@ -115,8 +116,8 @@ if [ "${STAGE2:-0}" != 0 ]; then
 
 
 	if [ -n "${GKILOAD-tipc}" ]; then
-		{ cat $S2; for m in ${GKILOAD-tipc}; do echo "$m.ko"; done; } > $K618/stage2-gki.load
-		S2=$K618/stage2-gki.load
+		{ cat $S2; for m in ${GKILOAD-tipc}; do echo "$m.ko"; done; } > "$BOOT_OUT/stage2-gki.load"
+		S2=$BOOT_OUT/stage2-gki.load
 		echo "gkiload: ${GKILOAD-tipc}"
 	fi
 	# LATE="<module> ...": moved to the end of the batch -- for suspects, so that every other
@@ -126,8 +127,8 @@ if [ "${STAGE2:-0}" != 0 ]; then
 			function norm(s) { gsub(/-/, "_", s); sub(/\.ko$/, "", s); return s }
 			BEGIN { n = split(late, a, " "); for (i = 1; i <= n; i++) l[norm(a[i])] = 1 }
 			{ if (norm($0) in l) { tail = tail $0 "\n"; next } print }
-			END { printf "%s", tail }' $S2 > $K618/stage2-late.load
-		S2=$K618/stage2-late.load
+			END { printf "%s", tail }' $S2 > "$BOOT_OUT/stage2-late.load"
+		S2=$BOOT_OUT/stage2-late.load
 		echo "late: $LATE"
 	fi
 
@@ -151,8 +152,8 @@ if [ "${STAGE2:-0}" != 0 ]; then
 
 
 		PO="$PO tolerate_comm=${TOLERATE_COMM-modprobe}"
-		{ echo k618_insmod.ko; cat $S2; } > $K618/stage2-tolerant.load
-		S2=$K618/stage2-tolerant.load
+		{ echo k618_insmod.ko; cat $S2; } > "$BOOT_OUT/stage2-tolerant.load"
+		S2=$BOOT_OUT/stage2-tolerant.load
 	fi
 fi
 # MADRID="<module> ...": the 18 Pro Max's (madrid's) own 6.18 builds of these -- Xiaomi's closed
@@ -172,20 +173,20 @@ if [ -n "${MADRID:-}" ]; then
 		# 18 Pro Max); the K70's touch HAL selects id 0 (the phone's 5.15 driver registers 0) and
 		# never finds a panel. k618_tpid_patch.py rewrites those immediates in the prebuilt module.
 		if [ "$m" = goodix_core ]; then
-			mkdir -p $K618/madrid-patched
+			mkdir -p "$BOOT_OUT/madrid-patched"
 			python3 -I "$D/k618_tpid_patch.py" "$f" \
-				$K618/madrid-patched/$m.ko $CLANG/llvm-objdump | tail -1 || exit 1
-			f=$K618/madrid-patched/$m.ko
+				"$BOOT_OUT/madrid-patched/$m.ko" $CLANG/llvm-objdump | tail -1 || exit 1
+			f=$BOOT_OUT/madrid-patched/$m.ko
 		fi
 		# madrid's xiaomi_touch hands userspace 1032-byte event frames; the K70's touch HAL
 		# and toucheventcheck read the 5.15 generation's 520-byte frames and spin on the
 		# size check.  k618_xt_abi_patch.py rewrites the three frame-size uses in dev_read
 		# (the frame layout itself is identical; payloads over 512 bytes get truncated).
 		if [ "$m" = xiaomi_touch ]; then
-			mkdir -p $K618/madrid-patched
+			mkdir -p "$BOOT_OUT/madrid-patched"
 			python3 -I "$D/k618_xt_abi_patch.py" "$f" \
-				$K618/madrid-patched/$m.ko | tail -1 || exit 1
-			f=$K618/madrid-patched/$m.ko
+				"$BOOT_OUT/madrid-patched/$m.ko" | tail -1 || exit 1
+			f=$BOOT_OUT/madrid-patched/$m.ko
 		fi
 		XM="$XM $f"; BO="$BO $m"
 	done
@@ -340,8 +341,8 @@ TPMODS="${TPMODS:-0}" GKIMODS="${GKIMODS:-zram zsmalloc rfkill libarc4 ${GKILOAD
 # earlier build of another (a Wi-Fi driver against an earlier cfg80211, say) is refused on the phone,
 # while in QEMU the Wi-Fi group is refused anyway (no PCIe there), so a boot does not show it.
 # CRC_MISMATCH_OK=1 builds the image anyway.
-if [ -d $K618/boot-test/stage/rd/lib/modules ]; then
-	python3 -I "$D/k618_stage_crc.py" $O/Module.symvers $K618/boot-test/stage/rd/lib/modules | tail -12
+if [ -d "$BOOT_OUT/stage/rd/lib/modules" ]; then
+	python3 -I "$D/k618_stage_crc.py" $O/Module.symvers "$BOOT_OUT/stage/rd/lib/modules" | tail -12
 	if [ "${PIPESTATUS[0]}" != 0 ] && [ "${CRC_MISMATCH_OK:-0}" = 0 ]; then
 		echo "k618_timg: a module's import differs from its provider (above) -- not building the image"
 		exit 1
@@ -353,11 +354,11 @@ fi
 # 2. a kernel that carries that ramdisk itself
 bash "$D/k618_irbuild.sh"
 # 3. the boot image again around that kernel, from the same stage
-REUSE_STAGE=1 KERNEL=$K618/out-gki-ir/arch/arm64/boot/Image CMDLINE="$CL" bash "$D/k618_bootimg.sh" "$@"
+REUSE_STAGE=1 KERNEL=$IR_OUT/arch/arm64/boot/Image CMDLINE="$CL" bash "$D/k618_bootimg.sh" "$@"
 
 
 if [ -n "${TAG:-}" ]; then
-	cp $K618/boot-test/boot-618.img $K618/boot-test/boot-618-$TAG.img || exit 1
-	echo "$TAG: $(sha256sum $K618/boot-test/boot-618-$TAG.img | cut -c1-16) \
-$(stat -c %s $K618/boot-test/boot-618-$TAG.img) bytes"
+	cp "$BOOT_OUT/boot-618.img" "$BOOT_OUT/boot-618-$TAG.img" || exit 1
+	echo "$TAG: $(sha256sum "$BOOT_OUT/boot-618-$TAG.img" | cut -c1-16) \
+$(stat -c %s "$BOOT_OUT/boot-618-$TAG.img") bytes"
 fi

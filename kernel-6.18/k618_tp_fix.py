@@ -11,6 +11,12 @@ Prints what it changed; idempotent."""
 import os
 import sys
 
+_forced_splash_defer = (
+    "\t\tif (sde_kms->splash_data.num_splash_displays == 1)\n"
+    "\t\t\t_sde_kms_defer_splash_mem(sde_kms,\n"
+    "\t\t\t\t\t&sde_kms->splash_data.splash_display[0]);\n"
+)
+
 # (file, old text, new text, why)
 EDITS = [
     # synx_modules.bzl lists synx/synx_debugfs_util.c among synx-driver's sources; the Kbuild does
@@ -494,7 +500,8 @@ EDITS = [
      "\t\tDRM_INFO(\"k618: splash memory mapped one-to-one for %d display(s);\"\n"
      "\t\t\t \" none handed over, the panel is powered up here\\n\",\n"
      "\t\t\t sde_kms->splash_data.num_splash_displays);\n"
-     "\t\tmemset(sde_kms->splash_data.splash_display, 0,\n"
+     + _forced_splash_defer
+     + "\t\tmemset(sde_kms->splash_data.splash_display, 0,\n"
      "\t\t       sizeof(sde_kms->splash_data.splash_display));\n"
      "\t\tsde_kms->splash_data.num_splash_displays = 0;\n"
      "\t}\n"),
@@ -5986,6 +5993,25 @@ MI_CMD_SETS = [
     ("DSI_CMD_SET_MI_EM_CYCLE_16PULSE_OFF", "mi,mdss-dsi-panel-em-cycle-16pulse-off-command"),
 ]
 
+# Xiaomi's backlight class uses separate initial and maximum brightness values.
+EDITS += [
+    ("display-drivers/msm/dsi/dsi_panel.h",
+     "\tu32 brightness_max_level;\n",
+     "\tu32 brightness_max_level;\n\tu32 brightness_init_level;\n"),
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     '\trc = utils->read_u32(utils->data, "qcom,mdss-dsi-bl-ctrl-dcs-subtype",\n',
+     '\tif (utils->read_u32(utils->data, "qcom,mdss-brightness-init-level", &val)) {\n'
+     '\t\tval = panel->bl_config.brightness_max_level;\n'
+     '\t\tif (k618_mi_disp_is_n11(panel))\n'
+     '\t\t\tval = mult_frac(val, 15, 100);\n'
+     '\t}\n'
+     '\tpanel->bl_config.brightness_init_level = min(val, panel->bl_config.brightness_max_level);\n\n'
+     '\trc = utils->read_u32(utils->data, "qcom,mdss-dsi-bl-ctrl-dcs-subtype",\n'),
+    ("display-drivers/msm/sde/sde_connector.c",
+     "\tprops.brightness = bl_config->brightness_max_level;\n",
+     "\tprops.brightness = bl_config->brightness_init_level;\n"),
+]
+
 _enum_block = "\n".join("\t%s," % e for e, _ in MI_CMD_SETS) + "\n"
 _prop_block = "".join('\t"%s",\n' % p for _, p in MI_CMD_SETS)
 _state_block = "".join('\t"%s-state",\n' % p for _, p in MI_CMD_SETS)
@@ -6234,6 +6260,350 @@ EDITS += [
      '\t"%s-state",\n};\n#endif /* OPLUS_FEATURE_DISPLAY */' % _m1_last_p,
      '\t"%s-state",\n' % _m1_last_p + "".join('\t"%s-state",\n' % p for _, p in MI_U62_CMD_SETS)
      + "};\n#endif /* OPLUS_FEATURE_DISPLAY */"),
+]
+
+MI_N11_CMD_SETS = [
+    ("DSI_CMD_SET_MI_16PULSE", "mi,mdss-dsi-16pulse-command"),
+    ("DSI_CMD_SET_MI_16PULSE_NO51", "mi,mdss-dsi-16pulse-no51-command"),
+    ("DSI_CMD_SET_MI_32PULSE", "mi,mdss-dsi-32pulse-command"),
+    ("DSI_CMD_SET_MI_32PULSE_NO51", "mi,mdss-dsi-32pulse-no51-command"),
+    ("DSI_CMD_SET_MI_AUTO_UPDATE_GAMMA", "mi,mdss-dsi-auto-update-gamma-command"),
+    ("DSI_CMD_SET_MI_FLAT_MODE_ON_SEC", "mi,mdss-dsi-flat-mode-on-sec-command"),
+    ("DSI_CMD_SET_MI_FLAT_MODE_OFF_SEC", "mi,mdss-dsi-flat-mode-off-sec-command"),
+]
+_u62_last_e, _u62_last_p = MI_U62_CMD_SETS[-1]
+
+EDITS += [
+    ("display-drivers/msm/dsi/dsi_defs.h",
+     "\t%s,\n\tDSI_CMD_SET_MAX\n" % _u62_last_e,
+     "\t%s,\n" % _u62_last_e + "".join("\t%s,\n" % e for e, _ in MI_N11_CMD_SETS)
+     + "\tDSI_CMD_SET_MAX\n"),
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     '\t"%s",\n};\n\nconst char *cmd_set_state_map[DSI_CMD_SET_MAX] = {' % _u62_last_p,
+     '\t"%s",\n' % _u62_last_p + "".join('\t"%s",\n' % p for _, p in MI_N11_CMD_SETS)
+     + "};\n\nconst char *cmd_set_state_map[DSI_CMD_SET_MAX] = {"),
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     '\t"%s-state",\n};\n#endif /* OPLUS_FEATURE_DISPLAY */' % _u62_last_p,
+     '\t"%s-state",\n' % _u62_last_p + "".join('\t"%s-state",\n' % p for _, p in MI_N11_CMD_SETS)
+     + "};\n#endif /* OPLUS_FEATURE_DISPLAY */"),
+]
+
+# K70 continuous splash: prove the firmware plane is scanning the reserved buffer
+# and acquire DSI clocks before populating the DRM state. On fallback the ordinary
+# first modeset powers the panel up, so its probe-time rail votes must stay.
+_n11_splash_defer = "\t\t\t\t_sde_kms_defer_splash_mem(sde_kms, splash_display);\n"
+EDITS += [
+    ("display-drivers/msm/sde/sde_kms.c",
+     '#include "sde_kms.h"\n',
+     '#include "sde_kms.h"\n#include "mi_disp_k618.h"\n'),
+    ("display-drivers/msm/sde/sde_kms.h",
+     "\tstruct sde_splash_data splash_data;\n",
+     "\tstruct sde_splash_data splash_data;\n"
+     "\tstruct sde_splash_mem *deferred_splash;\n"
+     "\tstruct sde_splash_mem *deferred_demura;\n"),
+    ("display-drivers/msm/sde/sde_kms.h",
+     "#endif /* __sde_kms_H__ */",
+     "void sde_kms_release_deferred_splash(struct sde_kms *sde_kms,\n"
+     "\t\tstruct drm_connector *connector);\n\n"
+     "#endif /* __sde_kms_H__ */"),
+    ("display-drivers/msm/sde/sde_kms.c",
+     "static int _sde_kms_unmap_all_splash_regions(struct sde_kms *sde_kms)\n",
+     "static void _sde_kms_defer_splash_mem(struct sde_kms *sde_kms,\n"
+     "\t\tconst struct sde_splash_display *display)\n"
+     "{\n"
+     "\tsde_kms->deferred_splash = display->splash;\n"
+     "\tsde_kms->deferred_demura = display->demura;\n"
+     "}\n\n"
+     "void sde_kms_release_deferred_splash(struct sde_kms *sde_kms,\n"
+     "\t\tstruct drm_connector *connector)\n"
+     "{\n"
+     "\tstruct sde_splash_mem *splash;\n\n"
+     "\tif (!READ_ONCE(sde_kms->deferred_splash))\n"
+     "\t\treturn;\n\n"
+     "\t/* A writeback or an external display can finish before the built-in panel. */\n"
+     "\tif (connector && (connector->connector_type != DRM_MODE_CONNECTOR_DSI ||\n"
+     "\t\t\tsde_kms->dsi_display_count != 1 ||\n"
+     "\t\t\tto_sde_connector(connector)->display != sde_kms->dsi_displays[0]))\n"
+     "\t\treturn;\n\n"
+     "\t/* Claim the mapping once, including when KMS tears down without a frame. */\n"
+     "\tsplash = xchg(&sde_kms->deferred_splash, NULL);\n"
+     "\tif (!splash)\n"
+     "\t\treturn;\n\n"
+     "\t/* Without a completed frame, let MMU teardown drop the mappings\n"
+     "\t * and keep the physical pages reserved for possible firmware reads.\n"
+     "\t */\n"
+     "\tif (connector) {\n"
+     "\t\t_sde_kms_splash_mem_put(sde_kms, splash);\n"
+     "\t\tif (sde_kms->deferred_demura)\n"
+     "\t\t\t_sde_kms_splash_mem_put(sde_kms, sde_kms->deferred_demura);\n"
+     "\t}\n"
+     "\tsde_kms->deferred_demura = NULL;\n"
+     "}\n\n"
+     "static int _sde_kms_unmap_all_splash_regions(struct sde_kms *sde_kms)\n"),
+    ("display-drivers/msm/sde/sde_kms.c",
+     "\tif (!sde_kms || !sde_kms->splash_data.num_splash_regions)\n"
+     "\t\treturn -EINVAL;\n\n"
+     "\tfor (i = 0; i < sde_kms->splash_data.num_splash_displays; i++) {\n",
+     "\tif (!sde_kms)\n"
+     "\t\treturn -EINVAL;\n\n"
+     "\tsde_kms_release_deferred_splash(sde_kms, NULL);\n"
+     "\tif (!sde_kms->splash_data.num_splash_regions)\n"
+     "\t\treturn -EINVAL;\n\n"
+     "\tfor (i = 0; i < sde_kms->splash_data.num_splash_displays; i++) {\n"),
+    ("display-drivers/msm/sde/sde_crtc.c",
+     "\tif (fevent->event & SDE_ENCODER_FRAME_EVENT_PANEL_DEAD)\n",
+     "\tif (!in_clone_mode && fevent->connector &&\n"
+     "\t\t\t(fevent->event & SDE_ENCODER_FRAME_EVENT_DONE) &&\n"
+     "\t\t\t!(fevent->event & (SDE_ENCODER_FRAME_EVENT_ERROR |\n"
+     "\t\t\t\t\tSDE_ENCODER_FRAME_EVENT_PANEL_DEAD)))\n"
+     "\t\tsde_kms_release_deferred_splash(sde_kms, fevent->connector);\n\n"
+     "\tif (fevent->event & SDE_ENCODER_FRAME_EVENT_PANEL_DEAD)\n"),
+    ("display-drivers/msm/dsi/dsi_display.c",
+     "\t/* Remove the panel vote that was added during dsi display probe */\n",
+     "\tif (k618_mi_disp_is_n11(display->panel)) {\n"
+     '\t\tDSI_INFO("N11 splash inactive, keeping probe regulator votes\\n");\n'
+     "\t\treturn 0;\n"
+     "\t}\n\n"
+     "\t/* Remove the panel vote that was added during dsi display probe */\n"),
+    ("display-drivers/msm/dsi/dsi_panel.h",
+     "\tstruct dsi_regulator_info power_info;\n",
+     "\tstruct dsi_regulator_info power_info;\n"
+     "\tbool n11_probe_vreg_vote;\n"),
+    ("display-drivers/msm/dsi/dsi_display.c",
+     "\t\t\t\t\tdisplay->panel->name, rc);\n"
+     "\t\t\treturn rc;\n"
+     "\t\t}\n"
+     "\t}\n\n"
+     "\trc = component_add(&pdev->dev, &dsi_display_comp_ops);\n"
+     "\tif (rc)\n"
+     '\t\tDSI_ERR("component add failed, rc=%d\\n", rc);\n',
+     "\t\t\t\t\tdisplay->panel->name, rc);\n"
+     "\t\t\treturn rc;\n"
+     "\t\t}\n"
+     "\t\tdisplay->panel->n11_probe_vreg_vote = k618_mi_disp_is_n11(display->panel);\n"
+     "\t}\n\n"
+     "\trc = component_add(&pdev->dev, &dsi_display_comp_ops);\n"
+     "\tif (rc) {\n"
+     "\t\tif (display->panel && display->panel->n11_probe_vreg_vote) {\n"
+     "\t\t\tdisplay->panel->n11_probe_vreg_vote = false;\n"
+     "\t\t\tdsi_pwr_enable_regulator(&display->panel->power_info, false);\n"
+     "\t\t}\n"
+     '\t\tDSI_ERR("component add failed, rc=%d\\n", rc);\n'
+     "\t}\n"),
+    ("display-drivers/msm/dsi/dsi_display.c",
+     "\tif (display->panel)\n"
+     "\t\tdsi_panel_put(display->panel);\n\n"
+     "\treturn rc;\n",
+     "\tif (display->panel) {\n"
+     "\t\tif (display->panel->n11_probe_vreg_vote) {\n"
+     "\t\t\tdisplay->panel->n11_probe_vreg_vote = false;\n"
+     "\t\t\tdsi_pwr_enable_regulator(&display->panel->power_info, false);\n"
+     "\t\t}\n"
+     "\t\tdsi_panel_put(display->panel);\n"
+     "\t}\n\n"
+     "\treturn rc;\n"),
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     "\trc = dsi_pwr_enable_regulator(&panel->power_info, true);\n"
+     "\tif (rc) {\n"
+     '\t\tDSI_ERR("[%s] failed to enable vregs, rc=%d\\n",\n'
+     "\t\t\t\tpanel->name, rc);\n"
+     "\t\tgoto exit;\n"
+     "\t}\n",
+     "\t/* The first full modeset takes ownership of the probe vote. */\n"
+     "\tif (panel->n11_probe_vreg_vote) {\n"
+     "\t\tpanel->n11_probe_vreg_vote = false;\n"
+     "\t} else {\n"
+     "\t\trc = dsi_pwr_enable_regulator(&panel->power_info, true);\n"
+     "\t\tif (rc) {\n"
+     '\t\t\tDSI_ERR("[%s] failed to enable vregs, rc=%d\\n",\n'
+     "\t\t\t\t\tpanel->name, rc);\n"
+     "\t\t\tgoto exit;\n"
+     "\t\t}\n"
+     "\t}\n"),
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     "\trc = dsi_pwr_enable_regulator(&panel->power_info, false);\n",
+     "\t/* A successful splash handoff may go directly from probe to power off. */\n"
+     "\tpanel->n11_probe_vreg_vote = false;\n"
+     "\trc = dsi_pwr_enable_regulator(&panel->power_info, false);\n"),
+    ("display-drivers/msm/sde/sde_kms.c",
+     "static int _sde_kms_update_planes_for_cont_splash(struct sde_kms *sde_kms,\n"
+     "\t\tstruct sde_splash_display *splash_display,\n"
+     "\t\tstruct drm_crtc *crtc)\n"
+     "{\n",
+     "static int _sde_kms_update_planes_for_cont_splash(struct sde_kms *sde_kms,\n"
+     "\t\tstruct sde_splash_display *splash_display,\n"
+     "\t\tstruct drm_crtc *crtc, bool validate_only)\n"
+     "{\n"
+     "\tbool found = false;\n"),
+    ("display-drivers/msm/sde/sde_kms.c",
+     '\t\t\t\t\t\t\tpipe_id, DRMID(crtc));\n'
+     '\t\t\t\t\tcontinue;\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}\n\n'
+     '\t\t\tplane->state->crtc = crtc;\n',
+     '\t\t\t\t\t\t\tpipe_id, DRMID(crtc));\n'
+     '\t\t\t\t\tif (validate_only)\n'
+     '\t\t\t\t\t\treturn -EINVAL;\n'
+     '\t\t\t\t\tcontinue;\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}\n\n'
+     '\t\t\tfound = true;\n'
+     '\t\t\tif (validate_only)\n'
+     '\t\t\t\tcontinue;\n'
+     '\t\t\tplane->state->crtc = crtc;\n'),
+    ("display-drivers/msm/sde/sde_kms.c",
+     "\treturn 0;\n}\n\nstatic int sde_kms_inform_cont_splash_res_disable(",
+     "\treturn validate_only && !found ? -ENODEV : 0;\n"
+     "}\n\nstatic int sde_kms_inform_cont_splash_res_disable("),
+    ("display-drivers/msm/sde/sde_kms.c",
+     "\t\tstruct sde_connector_state *conn_state;\n\n"
+     "\t\tdisplay = sde_kms->dsi_displays[i];\n"
+     "\t\tdsi_display = (struct dsi_display *)display;\n"
+     "\t\tsplash_display = &sde_kms->splash_data.splash_display[i];\n",
+     "\t\tstruct sde_connector_state *conn_state;\n"
+     "\t\tbool n11_handoff;\n\n"
+     "\t\tdisplay = sde_kms->dsi_displays[i];\n"
+     "\t\tdsi_display = (struct dsi_display *)display;\n"
+     "\t\tsplash_display = &sde_kms->splash_data.splash_display[i];\n"
+     "\t\tn11_handoff = sde_kms->splash_data.type == SDE_SPLASH_HANDOFF &&\n"
+     "\t\t\t      sde_kms->dsi_display_count == 1 &&\n"
+     "\t\t\t      k618_mi_disp_is_n11(dsi_display->panel);\n"),
+    ("display-drivers/msm/sde/sde_kms.c",
+     "\t\tencoder->crtc = priv->crtcs[i];\n"
+     "\t\tcrtc = encoder->crtc;\n"
+     "\t\tsplash_display->encoder =  encoder;\n",
+     "\t\tcrtc = priv->crtcs[i];\n"),
+    ("display-drivers/msm/sde/sde_kms.c",
+     "\t\tcrtc->state->encoder_mask = drm_encoder_mask(encoder);\n"
+     "\t\tcrtc->state->connector_mask = drm_connector_mask(connector);\n"
+     "\t\tconnector->state->crtc = crtc;\n\n"
+     "\t\tdrm_mode = _sde_kms_get_splash_mode(sde_kms, connector, state);\n",
+     "\t\tdrm_mode = _sde_kms_get_splash_mode(sde_kms, connector, state);\n"
+     "\t\tif (n11_handoff) {\n"
+     "\t\t\tif (!drm_mode || !splash_display->ctl_cnt || !splash_display->lm_cnt ||\n"
+     "\t\t\t    !splash_display->splash || !splash_display->splash->ref_cnt) {\n"
+     "\t\t\t\trc = -ENODEV;\n"
+     "\t\t\t} else {\n"
+     "\t\t\t\trc = _sde_kms_update_planes_for_cont_splash(sde_kms,\n"
+     "\t\t\t\t\t\tsplash_display, crtc, true);\n"
+     "\t\t\t}\n"
+     "\t\t\tif (!rc)\n"
+     "\t\t\t\trc = dsi_display_cont_splash_config(dsi_display);\n"
+     "\t\t\tif (rc) {\n"
+     '\t\t\t\tDRM_INFO("k618: N11 splash rejected (%d), keeping probe regulator votes\\n", rc);\n'
+     "\t\t\t\t/* A firmware fetch may still be in flight. Keep the buffer mapped. */\n"
+     + _n11_splash_defer
+     + "\t\t\t\tmemset(splash_display, 0, sizeof(*splash_display));\n"
+     "\t\t\t\tsde_kms->splash_data.num_splash_displays = 0;\n"
+     "\t\t\t\treturn 0;\n"
+     "\t\t\t}\n"
+     '\t\t\tDRM_INFO("k618: N11 splash scanout and DSI clocks validated\\n");\n'
+     "\t\t}\n"),
+    ("display-drivers/msm/sde/sde_kms.c",
+     "\t\t/* Update CRTC drm structure */\n"
+     "\t\tcrtc->state->active = true;\n",
+     "\t\t/* Update CRTC drm structure */\n"
+     "\t\tencoder->crtc = crtc;\n"
+     "\t\tsplash_display->encoder = encoder;\n"
+     "\t\tcrtc->state->encoder_mask = drm_encoder_mask(encoder);\n"
+     "\t\tcrtc->state->connector_mask = drm_connector_mask(connector);\n"
+     "\t\tconnector->state->crtc = crtc;\n"
+     "\t\tcrtc->state->active = true;\n"),
+    ("display-drivers/msm/sde/sde_kms.c",
+     "\t\tif (sde_conn && sde_conn->ops.cont_splash_config)\n",
+     "\t\tif (!n11_handoff && sde_conn && sde_conn->ops.cont_splash_config)\n"),
+    ("display-drivers/msm/sde/sde_kms.c",
+     "\t\trc = _sde_kms_update_planes_for_cont_splash(sde_kms,\n"
+     "\t\t\t\tsplash_display, crtc);\n",
+     "\t\trc = _sde_kms_update_planes_for_cont_splash(sde_kms,\n"
+     "\t\t\t\tsplash_display, crtc, false);\n"),
+    ("display-drivers/msm/dsi/dsi_display.c",
+     "\tif (is_skip_op_required(display)) {\n\n"
+     "\t\tdsi_display_config_ctrl_for_cont_splash(display);\n",
+     "\tif (is_skip_op_required(display)) {\n"
+     "\t\tint pps_rc = 0;\n\n"
+     "\t\tdsi_display_config_ctrl_for_cont_splash(display);\n"),
+    ("display-drivers/msm/dsi/dsi_display.c",
+     "\t\trc = dsi_display_splash_res_cleanup(display);\n",
+     "\t\tmode = display->panel->cur_mode;\n"
+     "\t\t/* Synchronize the N11 decoder with this mode before the first kernel frame. */\n"
+     "\t\tif (display->is_cont_splash_enabled && !display->trusted_vm_env &&\n"
+     "\t\t    k618_mi_disp_is_n11(display->panel) && mode->priv_info &&\n"
+     "\t\t    mode->priv_info->dsc_enabled && !display->panel->host_config.skip_pps_update) {\n"
+     "\t\t\tpps_rc = dsi_panel_update_pps(display->panel);\n"
+     "\t\t\tif (!pps_rc)\n"
+     '\t\t\t\tDSI_INFO("N11 splash DSC PPS synchronized at %u Hz\\n",\n'
+     "\t\t\t\t\t mode->timing.refresh_rate);\n"
+     "\t\t}\n\n"
+     "\t\trc = dsi_display_splash_res_cleanup(display);\n"),
+    ("display-drivers/msm/dsi/dsi_display.c",
+     "\t\tdisplay->panel->panel_initialized = true;\n"
+     '\t\tDSI_DEBUG("cont splash enabled, display enable not required\\n");\n',
+     "\t\tif (pps_rc)\n"
+     "\t\t\treturn pps_rc;\n\n"
+     "\t\tdisplay->panel->panel_initialized = true;\n"
+     '\t\tDSI_DEBUG("cont splash enabled, display enable not required\\n");\n'),
+    ("display-drivers/msm/dsi/dsi_drm.c",
+     '#include "sde_encoder.h"\n',
+     '#include "sde_encoder.h"\n#include "mi_disp_k618.h"\n'),
+    ("display-drivers/msm/dsi/dsi_drm.c",
+     "static void dsi_bridge_pre_enable(struct drm_bridge *bridge)\n"
+     "{\n"
+     "\tint rc = 0;\n"
+     "\tstruct dsi_bridge *c_bridge = to_dsi_bridge(bridge);\n"
+     "\tstruct dsi_display *display;\n"
+     "\tenum msm_disp_op disp_op;\n",
+     "static void dsi_bridge_pre_enable(struct drm_bridge *bridge)\n"
+     "{\n"
+     "\tint rc = 0;\n"
+     "\tstruct dsi_bridge *c_bridge = to_dsi_bridge(bridge);\n"
+     "\tstruct dsi_display *display;\n"
+     "\tenum msm_disp_op disp_op;\n"
+     "\tbool retry_n11_splash;\n"),
+    ("display-drivers/msm/dsi/dsi_drm.c",
+     "\tdisp_op = display->ctrl[0].ctrl->disp_op;\n"
+     '\tSDE_ATRACE_BEGIN("dsi_display_prepare");\n',
+     "\tdisp_op = display->ctrl[0].ctrl->disp_op;\n"
+     "\tretry_n11_splash = IS_DISP_OP_HWIO(disp_op) && display->is_cont_splash_enabled &&\n"
+     "\t\t\t!display->trusted_vm_env && k618_mi_disp_is_n11(display->panel);\n\n"
+     "prepare:\n"
+     '\tSDE_ATRACE_BEGIN("dsi_display_prepare");\n'),
+    ("display-drivers/msm/dsi/dsi_drm.c",
+     "\trc = display->display_ops.display_enable[disp_op](c_bridge->display);\n"
+     "\tif (rc) {\n"
+     '\t\tDSI_ERR("[%d] DSI display enable failed, rc=%d\\n",\n'
+     "\t\t\t\tc_bridge->id, rc);\n"
+     "\t\t(void)display->display_ops.display_unprepare[disp_op](c_bridge->display);\n"
+     "\t}\n"
+     '\tSDE_ATRACE_END("dsi_display_enable");\n',
+     "\trc = display->display_ops.display_enable[disp_op](c_bridge->display);\n"
+     '\tSDE_ATRACE_END("dsi_display_enable");\n'
+     "\tif (rc) {\n"
+     '\t\tDSI_ERR("[%d] DSI display enable failed, rc=%d\\n",\n'
+     "\t\t\t\tc_bridge->id, rc);\n"
+     "\t\t/* Splash enable has already dropped its clock and runtime PM votes. */\n"
+     "\t\tretry_n11_splash &= !display->is_cont_splash_enabled;\n"
+     "\t\tif (retry_n11_splash)\n"
+     "\t\t\t(void)dsi_display_disable(display);\n"
+     "\t\t(void)display->display_ops.display_unprepare[disp_op](c_bridge->display);\n"
+     "\t\tif (retry_n11_splash) {\n"
+     '\t\t\tDSI_INFO("N11 splash enable failed, reinitializing the panel\\n");\n'
+     "\t\t\tdisplay->panel->cur_mode->dsi_mode_flags &=\n"
+     "\t\t\t\t\t~(DSI_MODE_FLAG_DMS | DSI_MODE_FLAG_DMS_FPS);\n"
+     "\t\t\tretry_n11_splash = false;\n"
+     "\t\t\tgoto prepare;\n"
+     "\t\t}\n"
+     "\t}\n"),
+]
+
+# Migrate the two splash paths in vendor trees already patched by an earlier build.
+_forced_splash_clear = "\t\tmemset(sde_kms->splash_data.splash_display, 0,\n"
+_n11_splash_clear = "\t\t\t\tmemset(splash_display, 0, sizeof(*splash_display));\n"
+CACHED_SPLASH_EDITS = [
+    ("display-drivers/msm/sde/sde_kms.c", _forced_splash_clear,
+     _forced_splash_defer + _forced_splash_clear),
+    ("display-drivers/msm/sde/sde_kms.c", _n11_splash_clear,
+     _n11_splash_defer + _n11_splash_clear),
 ]
 
 # dsi_display.c (k618_mi_disp.c calls these):
@@ -6775,6 +7145,14 @@ EDITS += [
      '\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_TIMING_SWITCH, false);\n'
      '#endif /* CONFIG_PXLW_IRIS */\n'),
     ('display-drivers/msm/dsi/dsi_panel.c',
+     '\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_TIMING_SWITCH, false);\n'
+     '#endif /* CONFIG_PXLW_IRIS */\n'
+     '\tif (rc)\n',
+     '\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_TIMING_SWITCH, false);\n'
+     '#endif /* CONFIG_PXLW_IRIS */\n'
+     '\tk618_mi_disp_timing_switch_done(panel, rc);\n'
+     '\tif (rc)\n'),
+    ('display-drivers/msm/dsi/dsi_panel.c',
      '\tDSI_DEBUG("ctrl:%d qsync on\\n", ctrl_idx);\n'
      '\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_QSYNC_ON, false);\n',
      '\tDSI_DEBUG("ctrl:%d qsync on\\n", ctrl_idx);\n'
@@ -7076,10 +7454,12 @@ def main(argv):
                 n += 1
         if n:
             print(f"k618_tp_fix: {repo}: {old} -> {new} in {n} files")
-    for rel, old, new, in ((e[0], e[1], e[2]) for e in EDITS):
+    for rel, old, new in CACHED_SPLASH_EDITS + EDITS:
+        optional = (rel, old, new) in CACHED_SPLASH_EDITS
         path = os.path.join(root, rel)
         if not os.path.exists(path):
-            print(f"k618_tp_fix: no {rel}", file=sys.stderr)
+            if not optional:
+                print(f"k618_tp_fix: no {rel}", file=sys.stderr)
             continue
         text = open(path, encoding="utf-8", errors="surrogateescape").read()
         # an edit that keeps its own anchor (an include added before the one it names) leaves `old`
@@ -7090,12 +7470,13 @@ def main(argv):
         elif new and new in text and old not in text:
             continue
         if old not in text:
-            print(f"k618_tp_fix: {rel}: text to change not found", file=sys.stderr)
+            if not optional:
+                print(f"k618_tp_fix: {rel}: text to change not found", file=sys.stderr)
             continue
         open(path, "w", encoding="utf-8", errors="surrogateescape", newline="").write(text.replace(old, new))
         print(f"k618_tp_fix: {rel}")
         done += 1
-    print(f"k618_tp_fix: {done} of {len(EDITS)} edits applied (the rest were already there)")
+    print(f"k618_tp_fix: {done} edits applied")
     return 0
 
 
