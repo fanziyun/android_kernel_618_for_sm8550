@@ -140,6 +140,11 @@ if [ "${TOUCH_PATCH:-1}" = 1 ]; then
 		python3 -I "$K618_DIR/${p#*:}" "$f" --apply "$CLANG/llvm-objdump" || exit 1
 	done
 fi
+if [ "${VERMEER_FOD_DIRECT:-0}" = 1 ]; then
+	python3 -I "$K618_DIR/k618_gx_fod_patch.py" \
+		"$T/mods/lib/modules/$REL/kernel/goodix_core.ko" \
+		"$T/mods/lib/modules/$REL/kernel/xiaomi_touch.ko" || exit 1
+fi
 depmod -b $T/mods -F $O/System.map -e $REL 2> $OUT/depmod.err
 grep -v "could not open modules.\(builtin\|order\)" $OUT/depmod.err | head -20
 M=$T/mods/lib/modules/$REL
