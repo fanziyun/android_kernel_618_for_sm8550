@@ -2083,7 +2083,20 @@ void k618_mi_disp_timing_switch_done(struct dsi_panel *panel, int rc)
 	if (!b || !b->is_n11 || rc)
 		return;
 	b->n11_last_switch = ktime_get();
-	b->n11_gamma_pending = true;
+}
+
+void k618_mi_disp_dms_post_enable(struct dsi_panel *panel)
+{
+	struct k618_bl *b;
+
+	if (!k618_mi_disp_is_n11(panel))
+		return;
+
+	mutex_lock(&panel->panel_lock);
+	b = k618_bl_get(panel);
+	if (b && b->panel_state == K618_PANEL_STATE_ON)
+		b->n11_gamma_pending = true;
+	mutex_unlock(&panel->panel_lock);
 }
 
 /*
@@ -2237,10 +2250,8 @@ void k618_mi_disp_post_nolp(struct dsi_panel *panel, int rc)
 		from_doze = k618_in_doze(b);
 		b->in_lp = false;
 		b->panel_state = K618_PANEL_STATE_ON;
-		if (b->is_n11) {
+		if (b->is_n11)
 			b->n11_pulses = 0;
-			b->n11_gamma_pending = true;
-		}
 		if (b->is_m2) {
 			b->em_16p = true;
 			/*
@@ -3564,6 +3575,7 @@ void k618_mi_disp_panel_on(struct dsi_panel *panel)
 	if (b) {
 		k618_first_reads(b, panel);
 		if (b->is_n11) {
+			b->n11_gamma_pending = false;
 			b->n11_flat = b->n11_flat_default;
 			mi->feature_val[id][DISP_FEATURE_FLAT_MODE] = b->n11_flat;
 		}

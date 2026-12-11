@@ -6012,6 +6012,99 @@ EDITS += [
      "\tprops.brightness = bl_config->brightness_init_level;\n"),
 ]
 
+# The DRM bridge rebuilds dsi_display_mode, but carries the selected mode's
+# priv_info. Preserve the original DT timing index there so the N11 command set
+# and Xiaomi's per-timing update table use the same timing.
+EDITS += [
+    ("display-drivers/msm/dsi/dsi_defs.h",
+     "\tu32 allowed_mode_switch;\n\tbool disable_rsc_solver;\n",
+     "\tu32 allowed_mode_switch;\n\tbool disable_rsc_solver;\n"
+     "\tu32 panel_timing_idx;\t/* original device-tree timing index */\n"),
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     '\t\trc = utils->read_u32(utils->data, "cell-index", &mode->mode_idx);\n'
+     '\t\tif (rc)\n'
+     '\t\t\tmode->mode_idx = index;\n',
+     '\t\trc = utils->read_u32(utils->data, "cell-index", &mode->mode_idx);\n'
+     '\t\tif (rc)\n'
+     '\t\t\tmode->mode_idx = index;\n'
+     '\t\tprv_info->panel_timing_idx = mode->mode_idx;\n'),
+    ("display-drivers/msm/dsi/dsi_display.c",
+     "\tadj_mode = *mode;\n\ttiming = adj_mode.timing;\n",
+     "\tadj_mode = *mode;\n"
+     "\tif (adj_mode.priv_info && k618_mi_disp_is_n11(display->panel))\n"
+     "\t\tadj_mode.mode_idx = adj_mode.priv_info->panel_timing_idx;\n"
+     "\ttiming = adj_mode.timing;\n"),
+]
+
+# Stock N11 arms the gamma update at DMS post-enable. When the backlight is
+# already active, leave it alone so only a subsequent brightness update sends
+# gamma. First enable during splash handoff can also carry the DMS flag.
+_sde_connector = "display-drivers/msm/sde/sde_connector.c"
+_skip_bl_update = (
+    '\tskip_bl_update = c_conn->allow_bl_update && display->panel->cur_mode &&\n'
+)
+_bl_update_if = (
+    '\tif (!skip_bl_update && !sde_in_trusted_vm(sde_kms) && c_conn->bl_device &&\n'
+)
+# Update vendor sources that already have the refresh-switch changes.
+CACHED_DMS_EDITS = [
+    (_sde_connector, '\tbool n11_dms;\n', '\tbool skip_bl_update;\n'),
+    (_sde_connector, '\tn11_dms = display->panel->cur_mode &&\n', _skip_bl_update),
+    (_sde_connector, '\t    !(n11_dms && c_conn->allow_bl_update))\n', '\t    !skip_bl_update)\n'),
+    (_sde_connector,
+     '\tif (!n11_dms && !sde_in_trusted_vm(sde_kms) && c_conn->bl_device &&\n',
+     _bl_update_if),
+]
+EDITS += [
+    ("display-drivers/msm/dsi/dsi_display.c",
+     '\t\t\tDSI_ERR("[%s] panel post-enable failed, rc=%d\\n",\n'
+     '\t\t\t\tdisplay->name, rc);\n'
+     '\t}\n\n'
+     '\t/* remove the clk vote for CMD mode panels */\n',
+     '\t\t\tDSI_ERR("[%s] panel post-enable failed, rc=%d\\n",\n'
+     '\t\t\t\tdisplay->name, rc);\n'
+     '\t}\n\n'
+     '\tif (display->panel->cur_mode->dsi_mode_flags & DSI_MODE_FLAG_DMS)\n'
+     '\t\tk618_mi_disp_dms_post_enable(display->panel);\n\n'
+     '\t/* remove the clk vote for CMD mode panels */\n'),
+    (_sde_connector,
+     '#include "msm_cooling_device.h"\n',
+     '#include "msm_cooling_device.h"\n#include "mi_disp_k618.h"\n'),
+    (_sde_connector,
+     'void sde_connector_helper_bridge_enable(struct drm_connector *connector)\n'
+     '{\n'
+     '\tstruct sde_connector *c_conn = NULL;\n'
+     '\tstruct dsi_display *display;\n'
+     '\tstruct sde_kms *sde_kms;\n',
+     'void sde_connector_helper_bridge_enable(struct drm_connector *connector)\n'
+     '{\n'
+     '\tstruct sde_connector *c_conn = NULL;\n'
+     '\tstruct dsi_display *display;\n'
+     '\tstruct sde_kms *sde_kms;\n'
+     '\tbool skip_bl_update;\n'),
+    (_sde_connector,
+     '\tif (!display)\n'
+     '\t\treturn;\n'
+     '\t/*\n'
+     '\t * Special handling for some panels which need atleast\n',
+     '\tif (!display)\n'
+     '\t\treturn;\n\n'
+     + _skip_bl_update +
+     '\t\t(display->panel->cur_mode->dsi_mode_flags & DSI_MODE_FLAG_DMS) &&\n'
+     '\t\tk618_mi_disp_is_n11(display->panel);\n\n'
+     '\t/*\n'
+     '\t * Special handling for some panels which need atleast\n'),
+    (_sde_connector,
+     '\tif (display->panel->bl_config.bl_update ==\n'
+     '\t\t\t\tBL_UPDATE_DELAY_UNTIL_FIRST_FRAME)\n',
+     '\tif (display->panel->bl_config.bl_update ==\n'
+     '\t\t\t\tBL_UPDATE_DELAY_UNTIL_FIRST_FRAME &&\n'
+     '\t    !skip_bl_update)\n'),
+    (_sde_connector,
+     '\tif (!sde_in_trusted_vm(sde_kms) && c_conn->bl_device && !display->poms_pending) {\n',
+     _bl_update_if + '\t    !display->poms_pending) {\n'),
+]
+
 _enum_block = "\n".join("\t%s," % e for e, _ in MI_CMD_SETS) + "\n"
 _prop_block = "".join('\t"%s",\n' % p for _, p in MI_CMD_SETS)
 _state_block = "".join('\t"%s-state",\n' % p for _, p in MI_CMD_SETS)
@@ -7454,8 +7547,9 @@ def main(argv):
                 n += 1
         if n:
             print(f"k618_tp_fix: {repo}: {old} -> {new} in {n} files")
-    for rel, old, new in CACHED_SPLASH_EDITS + EDITS:
-        optional = (rel, old, new) in CACHED_SPLASH_EDITS
+    cached_edits = CACHED_SPLASH_EDITS + CACHED_DMS_EDITS
+    for rel, old, new in cached_edits + EDITS:
+        optional = (rel, old, new) in cached_edits
         path = os.path.join(root, rel)
         if not os.path.exists(path):
             if not optional:
