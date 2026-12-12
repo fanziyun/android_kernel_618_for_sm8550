@@ -32,6 +32,23 @@ replace(core, "PANEL_EVENT_NOTIFICATION_SECONDARY,", "PANEL_EVENT_NOTIFICATION_P
 replace(core, "PANEL_EVENT_NOTIFIER_CLIENT_SECONDARY_TOUCH", "PANEL_EVENT_NOTIFIER_CLIENT_PRIMARY_TOUCH")
 replace(core, '"popsicle_goodix_thp_config.ini"', '"goodix_cfg_group_vermeer"')
 
+# Port f870785 to the source-built stack: without THP userspace, mode 3
+# needs the controller FOD notification too. Keep the suspend duplicate guard.
+replace(core,
+        "if (((driver_get_touch_mode(TOUCH_ID, DATA_MODE_10) == 3) && (goodix_core_data->super_wallpaper == 0))\n"
+        "\t\t\t|| goodix_core_data->fod_down_before_suspend)",
+        "if (goodix_core_data->fod_down_before_suspend)")
+device = xiaomi / "xiaomi_touch_device.c"
+replace(device,
+        'snprintf(name[touch_id], DEVICE_NAME_LEN_MAX, "Xiaomi_Touch_Input_%d", touch_id);',
+        'snprintf(name[touch_id], DEVICE_NAME_LEN_MAX, "goodix_ts");')
+# goodix_ts_report_finger emits these axes for FOD; evdev drops undeclared axes.
+replace(device,
+        "\tinput_set_abs_params(input_dev, ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);",
+        "\tinput_set_abs_params(input_dev, ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);\n"
+        "\tinput_set_abs_params(input_dev, ABS_MT_WIDTH_MAJOR, 0, 255, 0, 0);\n"
+        "\tinput_set_abs_params(input_dev, ABS_MT_WIDTH_MINOR, 0, 255, 0, 0);")
+
 # Match the 6.18 namespace and sysfs callback declarations.
 namespace = "VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver"
 replace(core, f"MODULE_IMPORT_NS({namespace});", f'MODULE_IMPORT_NS("{namespace}");')
