@@ -42,7 +42,7 @@ bash scripts/run-limited.sh bootstrap --check
 
 | 输入来源 | 用于本项目 | 适配 / 实现 |
 |:--|:--|:--|
-| [ACK 6.18.32 / Android 17](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d) | GKI 核心、内核模块 | [6.18 API / 配置与 root 集成](../kernel-6.18/k618_gki.sh)、[内置调频器](../kernel-6.18/k618_sched.py) |
+| [ACK 6.18.67 / Android 17](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a) | GKI 核心、内核模块 | [6.18 API / 配置与 root 集成](../kernel-6.18/k618_gki.sh)、[内置调频器](../kernel-6.18/k618_sched.py) |
 | [OnePlus SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850/tree/fc30e54174d254ff7f33622a9278e4435f6718d2) + [MiCode fuxi-t-oss](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/7fad87dc178d09489b74a714e4a525d56f546855) | SM8550 时钟、TLMM、互联、UFS / ICE、USB、设备定义、DSP RPC、13 Ultra 的 PM8008 相机电源，以及 ROM 读取的 UFS 与充电节点 | [SoC 基线补丁](../patches/soc-sm8550.patch)、[设备适配](../kernel-6.18/k618_kalama.py)、[RPC](../kernel-6.18/k618_rpc515.sh)、[PM8008 导入](../kernel-6.18/k618_fuxi_mods.py)、[UFS 节点](../kernel-6.18/k618_ufs.py)、[充电](../kernel-6.18/k618_mi_charger.py) |
 | [OnePlus SM8850 modules](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8850/tree/5ab2a689ff87d7d28c511f1762cf41c1b90d965a) | 显示、相机、GPU、音频、WLAN、NFC 和数据通路；保留对应 vendor/qcom、oplus、nxp、st 源码目录 | [组件选取](../kernel-6.18/k618_tp_get.sh)、[6.18 / vendor ABI 适配](../kernel-6.18/k618_tp_fix.py) |
 | [OnePlus SM8550 modules](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8550/tree/f3cc5d4de0e01dae3a935755367cc43f43c09761) | video-driver 与 eva-kernel，匹配本设备的视频 / EVA 接口 | [源码组合与兼容处理](../kernel-6.18/k618_tp_fix.py) |
@@ -126,11 +126,11 @@ nuwa 的引导输入与这里的官方 OS3.0.311.0 镜像逐字节相同；**运
 以上链接用于核对公开源码、策略和上游机制；运行时参数与 6.18 适配在实现列单独说明。zram 自动策略是在上游机制上增加的调度逻辑。这些改动不构成本设备性能 / 功耗提升的实测证明。
 
 
-**已有厂商能力：** 本项目已选用 `mi_reclaim` 的水位提升、`mi_mtmr` 的 VIP 页缓存、`perf_actuator` / `os_cpu_qi` 的 `/dev/xr_fbt`，以及 `mibbr` 的按应用 TCP 能力，均来自上表 madrid 官方 OTA，单项身份见[模块清单](../provenance/binary-modules.tsv)。不再叠加一套同类实现。
+**旧版厂商模块：** 6.18.32 镜像曾选用 `mi_reclaim`、`mi_mtmr`、`perf_actuator` / `os_cpu_qi` 和 `mibbr`，单项身份见[模块清单](../provenance/binary-modules.tsv)。当前 ACK 快照改变了这些预编译模块依赖的 CRC，包括 `module_layout`，默认 LTS 构建不再装入这批二进制模块；取得匹配当前 KMI 的模块后再通过 `MADRID` 显式选用，并继续执行打包时的 CRC 校验。
 
-**TCP：** 已内建 [BBR](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/ipv4/tcp_bbr.c)、[CUBIC](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/ipv4/tcp_cubic.c) 及 [fq](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/sched/sch_fq.c) / [fq_codel](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/sched/sch_fq_codel.c) 队列。全局默认 **CUBIC**，并选用官方 `mibbr.ko` 的应用策略；内建 BBR 不表示所有连接都使用 BBR。
+**TCP：** 已内建 [BBR](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/net/ipv4/tcp_bbr.c)、[CUBIC](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/net/ipv4/tcp_cubic.c) 及 [fq](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/net/sched/sch_fq.c) / [fq_codel](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/net/sched/sch_fq_codel.c) 队列。全局默认 **CUBIC**；内建 BBR 不表示所有连接都使用 BBR。
 
-**选用原则：** 采用上表的上游机制启用、专用 slab、有预算缓存与设置试用保护。保留 TCP 全局 cubic 默认及已有 BBR / fq_codel / mibbr 能力；保持线性映射权限策略。额外常驻保护、直接回收 swappiness 上限和未在当前内核复现的 F2FS 补充修改暂不加入。选核仍用内核的 EAS，按实测能量表计价；不加载 vendor 的 WALT 模块：现有的是为另一款 SoC 编译的，需要本机设备树没有的节点，并且占用选核模块所用的受限调度钩子槽。
+**选用原则：** 采用上表的上游机制启用、专用 slab、有预算缓存与设置试用保护。保留 TCP 全局 cubic 默认及已有 BBR / fq_codel 能力；保持线性映射权限策略。额外常驻保护、直接回收 swappiness 上限和未在当前内核复现的 F2FS 补充修改暂不加入。选核仍用内核的 EAS，按实测能量表计价；不加载 vendor 的 WALT 模块：现有的是为另一款 SoC 编译的，需要本机设备树没有的节点，并且占用选核模块所用的受限调度钩子槽。
 
 试用保护属于可选调优模块：需重启的设置从下次启动计时，能确认同内核、窗口内 panic / watchdog 时才恢复修改前的值；不代替 boot 镜像备份。
 

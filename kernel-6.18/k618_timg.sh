@@ -72,8 +72,10 @@ CL="$CL msm_drm.k618_cont_splash=${CONT_SPLASH:-0}"
 CL="$CL msm_drm.k618_bl_level=${BL_LEVEL:-1200}"
 
 
-[ "${KSU:-1}" = 1 ] && CL="$CL kernelsu.allow_shell=1"
-[ "${KSU:-1}" = 1 ] && [ "${KSUD:-1}" != 1 ] && CL="$CL kernelsu.noksud=1"
+if grep -qx 'CONFIG_KSU=y' "$O/.config" && [ "${KSU:-1}" = 1 ]; then
+	CL="$CL kernelsu.allow_shell=1"
+	[ "${KSUD:-1}" = 1 ] || CL="$CL kernelsu.noksud=1"
+fi
 # RT tasks' uclamp floor 0, as the vendor's post-boot script sets it: the kernel's default 1024 lets
 # only cpu7 "fit" an RT task and holds its cluster at the top frequency
 CL="$CL sysctl.kernel.sched_util_clamp_min_rt_default=0"
@@ -89,13 +91,40 @@ CL="$CL trace_buf_size=8K rcu_nocbs=all rcutree.enable_rcu_lazy=1"
 S2=; FI=; LA=k618_probe; EX="$D/k618_probe.c"; BA=
 
 
+if [ -n "${VERMEER_TOUCH_DIR:-}" ] || [ "${VERMEER_BERLIN:-0}" = 1 ]; then
+	export TOUCH_PATCH=0 TPRAW=0 VERMEER_FOD_DIRECT=0
+	if [ -n "${VERMEER_TOUCH_DIR:-}" ]; then
+		export GOODIX_DT=0
+	else
+		export GOODIX_DT=berlin
+	fi
+	if [ -n "${MADRID:-}" ]; then
+		MADRID=" $MADRID "
+		MADRID="${MADRID/ goodix_core / }"
+		MADRID="${MADRID/ xiaomi_touch / }"
+		MADRID="${MADRID# }"
+		export MADRID="${MADRID% }"
+	fi
+	overrides=
+	for rule in ${CRC_OVERRIDE:-}; do
+		case "$rule" in goodix_core:*|xiaomi_touch:*) continue;; esac
+		overrides="$overrides $rule"
+	done
+	export CRC_OVERRIDE="$overrides"
+fi
+
 MI=
 [ -n "${MIDISP:-}" ] && { EX="$EX $D/k618_midisp.c"; MI=k618_midisp; }
 # GOODIX_DT=1 (default): k618_goodix_dt, first in init's list -- it adds "goodix,gt9916" to the K70's
 # "xiaomi,vermeer-spi" device tree node, which is what lets the 18 Pro Max's goodix_core (MADRID)
 # match this phone's GT9916 (k618_goodix_dt.c). On any other phone the node is absent; it only logs.
 if [ "${GOODIX_DT:-1}" != 0 ]; then
-	EX="$EX $D/k618_goodix_dt.c"; MI="$MI k618_goodix_dt"
+	EX="$EX $D/k618_goodix_dt.c"
+	if [ "${GOODIX_DT:-1}" = berlin ]; then
+		PO="$PO;k618_goodix_dt berlin=1"
+	else
+		MI="$MI k618_goodix_dt"
+	fi
 fi
 # SUSPEND_TEST=1 (QEMU only, never for the phone): a module that asks for a suspend 1 s after it
 # loads, to see the watch fire and pm_suspend() come back refused on a boot with no user space
@@ -156,9 +185,8 @@ if [ "${STAGE2:-0}" != 0 ]; then
 		S2=$BOOT_OUT/stage2-tolerant.load
 	fi
 fi
-# MADRID="<module> ...": the 18 Pro Max's (madrid's) own 6.18 builds of these -- Xiaomi's closed
-# modules and its WALT. Our kernel's KMI is madrid's, so one loads as it is when every symbol it
-# imports is ours with the same CRC (k618_madrid_load.py checks them: all but mist). They go
+# MADRID="<module> ...": optional prebuilt modules from Madrid. Only use these with a matching KMI.
+# k618_stage_crc.py checks all versioned imports against their staged providers. These modules go
 # into k618_load's batch only, after what they need, never into init's first-stage list, where one
 # module that will not load ends the boot. MADRID_ROOT: the unpacked firmware.
 XM=; BO=
@@ -333,9 +361,27 @@ if [ -n "${VERMEER_AUDIO_DIR:-}" ]; then
 	done < "$audio"
 fi
 
+GKIMODS="${GKIMODS:-zram zsmalloc rfkill libarc4 ${GKILOAD-tipc}}"
+if [ -n "${VERMEER_TOUCH_DIR:-}" ]; then
+	[ -n "$BA" ] || { echo 'K70 touch modules require STAGE2 and BATCH'; exit 1; }
+	awk '!/(^|\/)(xiaomi_touch|goodix_core)[.]ko[[:space:]]*$/' "$S2" > "$BOOT_OUT/stage2-touch.load"
+	S2=$BOOT_OUT/stage2-touch.load
+	for m in xiaomi_touch goodix_core; do
+		f="$VERMEER_TOUCH_DIR/$m.ko"
+		[ -s "$f" ] || { echo "Missing K70 touch module: $f"; exit 1; }
+		XM="$XM $f"
+		BO="$BO $m"
+	done
+fi
+if [ "${GOODIX_DT:-1}" = berlin ]; then
+	[ -n "$BA" ] || { echo 'Goodix Berlin requires STAGE2 and BATCH'; exit 1; }
+	GKIMODS="$GKIMODS goodix_berlin_core goodix_berlin_spi"
+	BO="$BO k618_goodix_dt goodix_berlin_core goodix_berlin_spi"
+fi
+
 [ -n "${MODOPTS:-}" ] && PO="$PO;$MODOPTS"
 [ -n "$S2" ] && TPMODS=${TPMODS:-1}		# a second-stage list needs the techpack modules in
-TPMODS="${TPMODS:-0}" GKIMODS="${GKIMODS:-zram zsmalloc rfkill libarc4 ${GKILOAD-tipc}}" PANICSIG=1 \
+TPMODS="${TPMODS:-0}" GKIMODS="$GKIMODS" PANICSIG=1 \
 	EXTRA="$EX" FIRST="$FI" LAST="$LA" OPTS="$PO" CMDLINE="$CL" STAGE2="$S2" \
 	BATCH="$BA" MADRIDMODS="$XM" BATCH_ONLY="$BO" \
 	bash "$D/k618_bootimg.sh" "$@" || exit 1
@@ -345,8 +391,10 @@ TPMODS="${TPMODS:-0}" GKIMODS="${GKIMODS:-zram zsmalloc rfkill libarc4 ${GKILOAD
 # while in QEMU the Wi-Fi group is refused anyway (no PCIe there), so a boot does not show it.
 # CRC_MISMATCH_OK=1 builds the image anyway.
 if [ -d "$BOOT_OUT/stage/rd/lib/modules" ]; then
-	python3 -I "$D/k618_stage_crc.py" $O/Module.symvers "$BOOT_OUT/stage/rd/lib/modules" | tail -12
-	if [ "${PIPESTATUS[0]}" != 0 ] && [ "${CRC_MISMATCH_OK:-0}" = 0 ]; then
+	crc_status=0
+	python3 -I "$D/k618_stage_crc.py" "$O/Module.symvers" "$BOOT_OUT/stage/rd/lib/modules" > "$BOOT_OUT/stage-crc.log" 2>&1 || crc_status=$?
+	tail -12 "$BOOT_OUT/stage-crc.log"
+	if [ "$crc_status" != 0 ] && [ "${CRC_MISMATCH_OK:-0}" = 0 ]; then
 		echo "k618_timg: a module's import differs from its provider (above) -- not building the image"
 		exit 1
 	fi

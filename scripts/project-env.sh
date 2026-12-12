@@ -14,3 +14,11 @@ export NB="$BUILD_ROOT" K618="$BUILD_ROOT/k618"
 export MKB="$BUILD_ROOT/home/mkbootimg" LZ4_DEV="$BUILD_ROOT/lz4-dev"
 export AK3_SOURCE="$BUILD_ROOT/AnyKernel3"
 export KBUILD_GENDWARFKSYMS_STABLE=1
+export WITH_KSU="${WITH_KSU:-1}" WITH_SUSFS="${WITH_SUSFS:-${WITH_KSU:-1}}"
+
+k618_check_ack() {
+  if ! python3 "$PROJECT_ROOT/scripts/bootstrap-inputs.py" --only ack --check; then
+    echo 'Run bash scripts/run-limited.sh bootstrap with a BUILD_ROOT for the current ACK pins.' >&2
+    return 2
+  fi
+}

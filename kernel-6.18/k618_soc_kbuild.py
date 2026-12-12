@@ -52,6 +52,9 @@ class Registry:
 # registers them with scm's bridge calls) and neither can load first
 MERGE = {"drivers/firmware/qcom/qcom_tzmem": "drivers/firmware/qcom/qcom-scm"}
 
+# ACK moved the shared TKIP MIC implementation from mac80211 to cfg80211.
+MIC_SOURCE = "net/wireless/michael-mic.c"
+
 
 def merge(mods):
     for src, into in MERGE.items():
@@ -206,6 +209,7 @@ def kbuild(argv):
         "",
     ]
     outs = {}
+    shared_mic = os.path.isfile(f"{soc}/{MIC_SOURCE}")
     for name in sorted(chosen):
         m = chosen[name]
         mod = m["out"][:-3]
@@ -214,6 +218,10 @@ def kbuild(argv):
             return 1
         outs[mod] = name
         srcs = [s for s in m["srcs"] if s.endswith((".c", ".S"))]
+        if shared_mic and mod == "mac80211":
+            srcs = [s for s in srcs if s != "net/mac80211/michael.c"]
+        if shared_mic and mod == "cfg80211" and MIC_SOURCE not in srcs:
+            srcs.append(MIC_SOURCE)
         # ACK's mac80211 object list includes the NAN implementation. The vendor
         # registry predates that source split; use the matching kernel file.
         if mod == "mac80211" and os.path.isfile(f"{soc}/net/mac80211/nan.c"):
@@ -272,8 +280,9 @@ def copies(argv):
     exec(compile("\n".join(l for l in text.splitlines() if not l.startswith("load(")), "common_sources.bzl", "exec"), env)  # noqa: S102
     made = []
     copy_files = list(env.get("COPY_FILES", []))
-    if os.path.isfile(f"{ksrc}/net/mac80211/nan.c") and "net/mac80211/nan.c" not in copy_files:
-        copy_files.append("net/mac80211/nan.c")
+    for f in ("net/mac80211/nan.c", MIC_SOURCE):
+        if os.path.isfile(f"{ksrc}/{f}") and f not in copy_files:
+            copy_files.append(f)
     for f in copy_files:
         src, dst = f"{ksrc}/{f}", f"{soc}/{f}"
         if not os.path.exists(src):

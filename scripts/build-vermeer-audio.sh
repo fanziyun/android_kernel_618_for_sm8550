@@ -2,14 +2,26 @@
 # Build a K70-only temporary boot image. No adb/fastboot or partition writes.
 set -euo pipefail
 [ "${K618_LIMITS_VERIFIED:-}" = 1 ] || { echo 'Use scripts/run-limited.sh build-vermeer-audio.' >&2; exit 2; }
+rebuild=0
+if [ "${1:-}" = --rebuild ]; then
+  rebuild=1
+  shift
+fi
 if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
-  echo 'Usage: build-vermeer-audio <vendor_boot lib/modules> <vendor_dlkm modules.load> <odm firmware dir> <init_boot.img> [MiCode archive]' >&2
+  echo 'Usage: build-vermeer-audio [--rebuild] <vendor_boot lib/modules> <vendor_dlkm modules.load> <odm firmware dir> <init_boot.img> [MiCode archive]' >&2
   exit 2
 fi
 . "$(dirname -- "${BASH_SOURCE[0]}")/project-env.sh"
 port="$PROJECT_ROOT/kernel-6.18"
 . "$port/env.sh"
 . "$PROJECT_ROOT/profiles/vermeer.env"
+if [ "${VERMEER_SMOKE:-0}" = 1 ]; then
+  # The LTS trial uses the SoC and Techpack drivers rebuilt against this ACK.
+  export MADRID= CRC_OVERRIDE= GOODIX_DT=0 TOUCH_PATCH=0 TPRAW=0 VERMEER_FOD_DIRECT=0
+  VERMEER_SOURCE_TOUCH=0
+elif [ "${VERMEER_BERLIN:-0}" != 1 ]; then
+  VERMEER_SOURCE_TOUCH=${VERMEER_SOURCE_TOUCH:-1}
+fi
 
 dist="$PROJECT_ROOT/dist/vermeer-audio"
 if [ -n "${VERMEER_TAG:-}" ]; then
@@ -27,9 +39,9 @@ case "$STOCK$STAGE2$GOODIX_FW_DIR$init_boot" in *[[:space:]]*) echo 'Input paths
   [ -s "$GOODIX_FW_DIR/aw882xx_acf.bin" ] || { echo 'Missing vermeer load lists or AW882xx firmware.' >&2; exit 2; }
 compgen -G "$GOODIX_FW_DIR/goodix_cfg_group_*.bin" >/dev/null ||
   { echo 'Missing vermeer Goodix firmware.' >&2; exit 2; }
-[ -f "$BUILD_ROOT/.xiaomi13-k618-ready" ] && [ -s "$O/Module.symvers" ] &&
-  [ -s "$S/Module.symvers" ] && [ -s "$K618/tp-log/msm_ext_display.symvers" ] ||
-  { echo 'Prepare inputs and build GKI, SM8550 SoC and Techpack modules first (see docs/VERMEER-AUDIO.zh-CN.md).' >&2; exit 2; }
+[ -f "$BUILD_ROOT/.xiaomi13-k618-ready" ] ||
+  { echo 'Run scripts/run-limited.sh bootstrap first.' >&2; exit 2; }
+k618_check_ack
 jobs=${JOBS:-4}
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo 'JOBS must be a positive integer.' >&2; exit 2; }
 
@@ -64,7 +76,33 @@ aw882xx_dlkm-y := src/aw882xx.o src/aw882xx_bin_parse.o src/aw882xx_calib.o \
                  src/aw882xx_monitor.o src/aw882xx_spin.o
 EOF
 
-bash "$port/k618_tp.sh" "$jobs" display audio bt dsp camera
+if [ "$rebuild" = 1 ]; then
+  bash "$port/k618_gki.sh" "$jobs"
+  bash "$port/k618_stage2.sh" "$jobs"
+  bash "$port/k618_tp.sh" "$jobs"
+else
+  [ -s "$O/Module.symvers" ] && [ -s "$S/Module.symvers" ] &&
+    [ -s "$O/include/config/kernel.release" ] && [ -s "$O/.config" ] &&
+    [ -s "$K618/tp-log/msm_ext_display.symvers" ] ||
+    { echo 'Build GKI, SM8550 SoC and Techpack first or pass --rebuild.' >&2; exit 2; }
+  ack=$(git -C "$W/common" rev-parse HEAD)
+  release=$(cat "$O/include/config/kernel.release")
+  case "$release" in
+    *-g"${ack:0:12}"|*-g"${ack:0:12}"-*) ;;
+    *) echo 'The existing GKI build is from a different ACK snapshot. Pass --rebuild.' >&2; exit 2;;
+  esac
+  expected_ksu=0 expected_susfs=0
+  if [ "$WITH_KSU" = 1 ]; then
+    expected_ksu=1
+    [ "$WITH_SUSFS" != 1 ] || expected_susfs=1
+  fi
+  if [ "$(grep -cx 'CONFIG_KSU=y' "$O/.config")" != "$expected_ksu" ] ||
+     [ "$(grep -cx 'CONFIG_KSU_SUSFS=y' "$O/.config")" != "$expected_susfs" ]; then
+    echo 'The existing GKI build has different KernelSU or SUSFS settings. Pass --rebuild.' >&2
+    exit 2
+  fi
+  bash "$port/k618_tp.sh" "$jobs" display audio bt dsp camera
+fi
 
 # The ROM's audio service and camera EVA driver use the legacy FastRPC ABI.
 EVA=1 bash "$port/k618_rpc515.sh" "$jobs"
@@ -113,10 +151,18 @@ while IFS= read -r module; do
 done < "$port/k618_vermeer_audio.load"
 install -m 0644 "$GOODIX_FW_DIR/aw882xx_acf.bin" "$scratch/modules/aw882xx_acf.bin"
 
+if [ "${VERMEER_SOURCE_TOUCH:-0}" = 1 ]; then
+  [ -s "$GOODIX_FW_DIR/goodix_cfg_group_vermeer.bin" ] || { echo 'Missing K70 Goodix controller config.' >&2; exit 2; }
+  export VERMEER_TOUCH_DIR="$scratch/touch"
+  bash "$port/k618_vermeer_touch.sh" "$VERMEER_TOUCH_DIR" "$jobs"
+fi
+
 # Use the source-built IPC provider, not the Madrid firmware copy.
-MADRID=" $MADRID "
-export MADRID="${MADRID/ qcom_ipc_logging / }"
-export VERMEER_AUDIO_DIR="$scratch/modules" LOG_PART='' BATCH=1 IR=1
+if [ -n "$MADRID" ]; then
+  MADRID=" $MADRID "
+  export MADRID="${MADRID/ qcom_ipc_logging / }"
+fi
+export VERMEER_AUDIO_DIR="$scratch/modules" LOG_PART="${LOG_PART-}" BATCH=1 IR=1
 bash "$port/k618_timg.sh" "$init_boot"
 mkdir -p "$dist"
 install -m 0644 "$BOOT_OUT/boot-618.img" "$dist/boot.img"

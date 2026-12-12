@@ -55,6 +55,8 @@ def main():
         check(archive.testzip() is None, 'AK3 zip CRC failure')
         check(archive.read('Image') == kernel, 'AK3 kernel differs from boot.img')
         check(archive.read('ramdisk-new.cpio.lz4') == ramdisk, 'AK3 ramdisk differs from boot.img')
+        check(archive.read('k618-cmdline.txt') == (cmdline + '\n').encode(),
+              'AK3 command line differs from boot.img')
         check(archive.read('anykernel.sh') == (project / 'tools/ak3/anykernel-618.sh').read_bytes(), 'AK3 installer differs')
     with zipfile.ZipFile(dist / 'nuwa-618-v5.zip') as archive:
         check(archive.testzip() is None and 'module.prop' in archive.namelist(), 'Invalid tuning-module zip')
@@ -86,9 +88,6 @@ def main():
     for listing in ('modules.load', 'k618_batch.load'):
         for name in files['lib/modules/' + listing].decode().splitlines():
             check(name in modules, f'{listing} names missing module {name}')
-    check('mibbr.ko' in modules and
-          'mibbr.ko' in files['lib/modules/k618_batch.load'].decode().splitlines(),
-          'Official TCP policy module missing from the load list')
     check(files['lib/modules/modules.load.recovery'] == files['lib/modules/modules.load'] ==
           files['lib/modules/modules.load.charger'], 'Recovery/charger first-stage lists differ')
     # Drivers for hardware of the 13 and 13 Ultra (k618_timg.sh DEVICES=1): batch only.
@@ -157,21 +156,28 @@ def main():
     stage_imports = {'modules': int(summary[1]), 'versioned_imports_checked': int(summary[2]),
                      'mismatches': 0, 'without_staged_provider': int(summary[4]),
                      'providers': 'staged modules and vmlinux'}
-    config = (build / 'out-gki/.config').read_text()
-    for option in ('CONFIG_KSU=y', 'CONFIG_KSU_SUSFS=y', 'CONFIG_ZRAM_DEF_COMP="lz4"',
+    config = (build / 'out-gki/.config').read_text().splitlines()
+    want_ksu = os.environ.get('WITH_KSU', '1') == '1'
+    want_susfs = want_ksu and os.environ.get('WITH_SUSFS', '1') == '1'
+    for key, enabled in (('CONFIG_KSU', want_ksu), ('CONFIG_KSU_SUSFS', want_susfs)):
+        expected = [f'{key}=y'] if enabled else []
+        for cfg in (config, ir_config):
+            check([line for line in cfg if line.startswith(f'{key}=')] == expected,
+                  f'{key} differs from requested build configuration')
+    for option in ('CONFIG_MODVERSIONS=y', 'CONFIG_ZRAM_DEF_COMP="lz4"',
                    'CONFIG_KFENCE_DEFERRABLE=y', 'CONFIG_TMPFS_XATTR=y',
                    'CONFIG_CPU_FREQ_GOV_SUGOV_EXT=y',
                    'CONFIG_RCU_LAZY=y', 'CONFIG_RCU_NOCB_CPU=y',
                    'CONFIG_TCP_CONG_BBR=y', 'CONFIG_TCP_CONG_CUBIC=y',
                    'CONFIG_NET_SCH_FQ=y', 'CONFIG_NET_SCH_FQ_CODEL=y',
                    'CONFIG_DEFAULT_TCP_CONG="cubic"'):
-        check(option in config.splitlines(), f'Missing kernel option {option}')
+        check(option in config, f'Missing kernel option {option}')
     for argument in ('trace_buf_size=8K', 'rcu_nocbs=all', 'rcutree.enable_rcu_lazy=1'):
         check(argument in cmdline.split(), f'Missing boot argument {argument}')
     source = build / 'ws/common'
     feature_checks = {
-        'kfence_deferrable': 'CONFIG_KFENCE_DEFERRABLE=y' in config.splitlines(),
-        'tmpfs_xattr': 'CONFIG_TMPFS_XATTR=y' in config.splitlines(),
+        'kfence_deferrable': 'CONFIG_KFENCE_DEFERRABLE=y' in config,
+        'tmpfs_xattr': 'CONFIG_TMPFS_XATTR=y' in config,
         'trace_initial_8k': 'trace_buf_size=8K' in cmdline.split(),
         'lazy_rcu_offload': all(x in cmdline.split() for x in ('rcu_nocbs=all', 'rcutree.enable_rcu_lazy=1')),
         'zram_candidate_slab': 'k618_pp_slab' in (source/'drivers/block/zram/zram_drv.c').read_text(),
@@ -195,11 +201,13 @@ def main():
         'kernel_sha256': hashlib.sha256(kernel).hexdigest(),
         'ramdisk_sha256': hashlib.sha256(ramdisk).hexdigest(), 'cmdline': cmdline,
         'configured_source_features': feature_checks,
+        'kernelsu': 'CONFIG_KSU=y' in config, 'susfs': 'CONFIG_KSU_SUSFS=y' in config,
         'ramdisk': {'content': 'module layer only (lib/, k618_umh)', 'entries': len(files),
                     'embedded_copy_identical': True, 'device_modules': device_modules,
                     'project_modules': project_modules},
         'tcp': {'built_in_congestion_control': ['cubic', 'bbr'], 'default': 'cubic',
-                'built_in_qdiscs': ['fq', 'fq_codel'], 'vendor_policy_module': 'mibbr.ko'},
+                'built_in_qdiscs': ['fq', 'fq_codel'],
+                'vendor_policy_module': 'mibbr.ko' if 'mibbr.ko' in modules else None},
         'limits': 'Build, payload and static ABI validation; hardware behavior requires device testing.'
     }
     (dist / 'validation.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')

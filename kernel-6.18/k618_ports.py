@@ -17,6 +17,17 @@ def change(name, edits, variants=()):
     CHANGES.append((name, edits, variants))
 
 
+# Use the standard response buffer for Microsoft OS 1.0 descriptors. On the K70,
+# Windows rejected the Compat ID header sent through the dedicated request and
+# accepted both the header and the full descriptor through the standard request.
+change("usb_os_desc_ep0", [
+    ("drivers/usb/gadget/composite.c",
+     "\t\t\treq = cdev->os_desc_req;\n\t\t\treq->context = cdev;\n",
+     "\t\t\tif (USB_COMP_EP0_BUFSIZ < USB_COMP_EP0_OS_DESC_BUFSIZ)\n"
+     "\t\t\t\treq = cdev->os_desc_req;\n\t\t\treq->context = cdev;\n", 1),
+])
+
+
 # ---- psci_idle_resched: recheck pending work before entering firmware idle.
 # 6.18's cpuidle_enter_state() still runs the governor's and the state's bookkeeping with interrupts
 # off between call_cpuidle()'s last need_resched() look and the PSCI call; a wakeup sent in that

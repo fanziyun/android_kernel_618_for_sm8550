@@ -823,7 +823,7 @@ index 5723280..cfc98c9 100644
  	if (!mnt)
  		return ERR_PTR(-ENOMEM);
  
-@@ -1249,13 +1449,58 @@ static struct mount *clone_mnt(struct mount *old, struct dentry *root,
+@@ -1249,14 +1449,59 @@ static struct mount *clone_mnt(struct mount *old, struct dentry *root,
  {
  	struct mount *mnt;
  	int err;
@@ -868,6 +868,7 @@ index 5723280..cfc98c9 100644
  
  	mnt->mnt.mnt_flags = READ_ONCE(old->mnt.mnt_flags) &
  			     ~MNT_INTERNAL_FLAGS;
+ 	mnt->mnt_t_flags = old->mnt_t_flags & T_UNBINDABLE;
 +#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 +	/*
 +	 * k618: the flag means "this mount's ID was not allocated", so a clone carries it only when
@@ -1427,18 +1428,30 @@ index 74f08cb..66f596e 100644
  	if (!vma_data_pages(vma))
  		goto show_pad;
  
-@@ -1552,7 +1598,14 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
+@@ -1614,18 +1660,26 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
+ 			goto out_unlock;
+ 		}
  
- 	vma_start = vma->vm_start;
- 	do {
 +#ifdef CONFIG_KSU_SUSFS_SUS_MAP
 +		if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
-+			goto bypass_orig_flow;
-+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
- 		smap_gather_stats(priv, vma, &mss, 0);
++			goto advance_vma;
++#endif
++
+ 		if (vma->vm_start < last_vma_end) {
+ 			/*
+ 			 * After retaking the lock, already reported VMA grew
+ 			 * or got merged with the next one and we found it
+ 			 * again. Gather stats for the remaining portion by
+ 			 * starting at last_vma_end.
+ 			 */
+ 			smap_gather_stats_range(priv, vma, &mss, last_vma_end);
+ 		} else {
+ 			/* Found next unreported VMA, start from its beginning */
+ 			smap_gather_stats(priv, vma, &mss);
+ 		}
 +#ifdef CONFIG_KSU_SUSFS_SUS_MAP
-+bypass_orig_flow:
-+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
++advance_vma:
++#endif
  		last_vma_end = vma->vm_end;
  
  		/*
@@ -1895,8 +1908,8 @@ index d1cb31a..a81ad08 100644
  /**
   * fill_mg_cmtime - Fill in the mtime and ctime and flag ctime as QUERIED
   * @stat: where to store the resulting values
-@@ -207,6 +223,19 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
- 				  STATX_ATTR_DAX);
+@@ -208,6 +224,19 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
+ 				  STATX_ATTR_VERITY);
  
  	idmap = mnt_idmap(path->mnt);
 +#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
@@ -2359,10 +2372,10 @@ index 9abcdb6..0adbb54 100644
 +		if (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
 +			break;
 +
-+		page = get_user_page_vma_remote(mm, addr,
++		page = ptshare_get_user_page_vma_remote(mm, addr,
 +							     gup_flags, &vma);
 +#else
- 		struct page *page = get_user_page_vma_remote(mm, addr,
+ 		struct page *page = ptshare_get_user_page_vma_remote(mm, addr,
  							     gup_flags, &vma);
 +#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
  

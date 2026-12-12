@@ -122,6 +122,17 @@ def irqchip_probe(text):
     return text
 
 FILE_EDITS = [
+    # The SNPS eUSB2 PHY reads its PLL reference from ref_clk_src. The vendor
+    # probe fetched ref_clk twice and left the source handle unset.
+    ("drivers/usb/phy/phy-msm-snps-eusb2.c",
+     re.compile(r'phy->ref_clk = devm_clk_get_optional\(dev, "ref_clk"\);\n'
+                r'\t\tif \(IS_ERR\(phy->ref_clk\)\) \{\n'
+                r'\t\t\tdev_err\(dev, "clk get failed for ref_clk\\n"\);\n'
+                r'\t\t\tret = PTR_ERR\(phy->ref_clk\);'),
+     lambda m: m.group().replace("ref_clk", "ref_clk_src")),
+    ("drivers/usb/phy/phy-msm-snps-eusb2.c",
+     re.compile(r"clk_get_rate\(phy->ref_clk_src\)"),
+     "clk_get_rate(phy->ref_clk_src ?: phy->ref_clk)"),
     ("drivers/soc/qcom/ice.c", re.compile(r"key->raw,"), "key->bytes,"),
     ("drivers/ufs/host/ufshcd-crypto-qti.c", re.compile(r"key->raw\b"), "key->bytes"),
     ("drivers/mmc/host/cqhci-crypto.c", re.compile(r"key->raw\b"), "key->bytes"),
@@ -225,9 +236,10 @@ FILE_EDITS = [
     ("drivers/i3c/master/i3c-master-msm-geni.c",
      re.compile(r"(geni_i3c_master_i2c_xfers\(struct i2c_dev_desc \*dev, )const (struct i2c_msg \*msgs, int num\))"),
      r"\1\2"),
-    # __calc_vm_flag_bits() is calc_vm_flag_bits() since 6.17 (same arguments)
+    # RICHTAP maps a character device with MAP_SHARED. The generic flag helper
+    # adds no bits for this mapping and on arm64 calls an unexported shmem_file().
     ("drivers/input/misc/qcom-hv-haptics.c",
-     re.compile(r"\b__calc_vm_flag_bits\("), "calc_vm_flag_bits("),
+      re.compile(r"\s*\|\s*(?:__)?calc_vm_flag_bits\(filp, MAP_SHARED\);"), ";"),
 
 
     ("drivers/slimbus/core.c",
