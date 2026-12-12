@@ -20,8 +20,7 @@ BLOCK=boot;
 IS_SLOT_DEVICE=1;
 RAMDISK_COMPRESSION=auto;
 PATCH_VBMETA_FLAG=auto;
-# The package replaces the complete ramdisk and integrates KernelSU. A compressed replacement
-# ramdisk is not valid input for the core's Magisk cpio test, so disable that detection branch.
+# The replacement ramdisk is already compressed. Skip the core's Magisk cpio test.
 NO_MAGISK_CHECK=1;
 
 # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
@@ -38,7 +37,11 @@ NO_MAGISK_CHECK=1;
 split_boot;
 
 
-k618_cmdline="
+# pack618.sh takes this from the boot image. Keep the fallback for direct pack.sh callers.
+if [ -f "$AKHOME/k618-cmdline.txt" ]; then
+  IFS= read -r k618_cmdline < "$AKHOME/k618-cmdline.txt" || abort "Cannot read the kernel command line.";
+else
+  k618_cmdline="
 log_buf_len=16M
 sysctl.kernel.panic_on_oops=0
 printk.devkmsg=on
@@ -47,7 +50,6 @@ panic=5
 initcall_blacklist=qcom_geni_serial_init
 msm_drm.k618_cont_splash=0
 msm_drm.k618_bl_level=1200
-kernelsu.allow_shell=1
 sysctl.kernel.sched_util_clamp_min_rt_default=0
 android_arch_task_struct_size=1024
 sched_proxy_exec=0
@@ -57,9 +59,10 @@ trace_buf_size=8K
 rcu_nocbs=all
 rcutree.enable_rcu_lazy=1
 ";
-k618_cmdline=$(echo $k618_cmdline);
+  k618_cmdline=$(echo $k618_cmdline);
+fi;
 if [ -f $SPLITIMG/cmdline.txt ]; then
-  echo "$k618_cmdline" > $SPLITIMG/cmdline.txt;
+  printf '%s\n' "$k618_cmdline" > $SPLITIMG/cmdline.txt;
   [ "$(cat $SPLITIMG/cmdline.txt)" = "$k618_cmdline" ] || abort "Setting the command line failed. Aborting...";
 else
   sed -i "s|^cmdline=.*|cmdline=$k618_cmdline|" $SPLITIMG/header;

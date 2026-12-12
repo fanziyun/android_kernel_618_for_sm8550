@@ -1,11 +1,19 @@
 {
   "schema_version": 1,
+  "ack_snapshot": {
+    "branch": "common-android17-6.18-lts",
+    "manifest_revision": "144e13a87fc59365452c1630c9bdec7dbbeef50c",
+    "superproject_revision": "b725dd6b17fdc066aa8b79ce203309e047cf81fe"
+  },
   "repositories": [
     {
       "name": "ACK",
       "path": "k618/ws/common",
       "url": "https://android.googlesource.com/kernel/common",
-      "revision": "ff4a6c3bb0f471a9dd186293a47b62c83829b97d"
+      "revision": "3a182c7628ca5d85d08438b5772e0033a5a6b35a",
+      "branch": "android17-6.18-lts",
+      "version": "6.18.67",
+      "kmi_generation": 6
     },
     {
       "name": "SoC",
@@ -20,13 +28,15 @@
       "path": "k618/KernelSU",
       "url": "https://github.com/tiann/KernelSU.git",
       "revision": "0c0fdb960178fa12d80d6cbcfdcb6ad8be6a865d",
-      "full_history": true
+      "full_history": true,
+      "feature": "ksu"
     },
     {
       "name": "SUSFS",
       "path": "k618/susfs4ksu",
       "url": "https://gitlab.com/simonpunk/susfs4ksu.git",
-      "revision": "5e0b2b925865000ca7dce993ecf1d281ee312887"
+      "revision": "5e0b2b925865000ca7dce993ecf1d281ee312887",
+      "feature": "susfs"
     },
     {
       "name": "MiCode device",
@@ -91,7 +101,7 @@
       "url": "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86",
       "revision": "4a7d0a5e443c27d8f68fbd46abfab464e1355a69",
       "sparse": [
-        "/clang-r584948c/",
+        "/clang-r596125/",
         "/NOTICE*"
       ]
     },
@@ -99,9 +109,9 @@
       "name": "platform/prebuilts/rust-toolchain/linux-x86",
       "path": "k618/ws/prebuilts/rust-toolchain/linux-x86",
       "url": "https://android.googlesource.com/platform/prebuilts/rust-toolchain/linux-x86",
-      "revision": "a04f70c5179f23eff11c58cb480acee4afb1334b",
+      "revision": "844e1621bcf67c25ceae15bdd3ddd698cbe8df7c",
       "sparse": [
-        "/1.91.1.p3/",
+        "/1.91.1.p4/",
         "/NOTICE*"
       ]
     },
@@ -181,7 +191,7 @@
     }
   ],
   "qemu": {
-    "url": "https://archive.ubuntu.com/ubuntu/pool/universe/q/qemu/qemu-user-static_8.2.2+ds-0ubuntu1.18_amd64.deb",
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/universe/q/qemu/qemu-user-static_8.2.2%2Bds-0ubuntu1.18_amd64.deb",
     "sha256": "5bb397f66063efa349f6fd5cb3b68cd96f29edd0994e4ba5115cf0859a716bf0"
   }
 }

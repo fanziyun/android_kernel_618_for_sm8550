@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * k618_goodix_dt: let the 18 Pro Max's (madrid) 6.18 goodix_core.ko bind vermeer's touchscreen.
+ * k618_goodix_dt: adapt the Redmi K70 touchscreen node for 6.18.
+ *
+ * berlin=1 uses the ACK GT9916 SPI binding. The default prepares the node for
+ * the 18 Pro Max's (madrid) goodix_core.ko.
  *
  * The K70 (vermeer) device tree names its SPI touch device "xiaomi,vermeer-spi" and describes it
  * with the 5.15 generation of Xiaomi's goodix binding: goodix,panel-max-x/y/w/p and
@@ -19,6 +22,7 @@
  * On any other phone the node is absent and the module does nothing.  It never fails: a module in
  * the first-stage list that cannot load ends init's boot.
  */
+#include <dt-bindings/gpio/gpio.h>
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -26,6 +30,9 @@
 #include <linux/string.h>
 
 #define K618_NODE_COMPAT	"xiaomi,vermeer-spi"
+
+static bool berlin;
+module_param(berlin, bool, 0400);
 
 static const char *const k618_add_compat_list[] = {
 	"goodix,gt9916",
@@ -47,7 +54,7 @@ static const struct {
 };
 
 /* append one more string to the node's compatible */
-static void k618_add_compat(struct device_node *np, const char *s)
+static int k618_add_compat(struct device_node *np, const char *s)
 {
 	struct property *prop;
 	const char *old;
@@ -57,89 +64,136 @@ static void k618_add_compat(struct device_node *np, const char *s)
 
 	prop = of_find_property(np, "compatible", NULL);
 	if (!prop)
-		return;
+		return -EINVAL;
 	old = prop->value;
 	oldlen = prop->length;
 	for (i = 0; i < oldlen; i += strlen(old + i) + 1)
 		if (!strcmp(old + i, s))
-			return;
+			return 0;
 
 	newv = kmalloc(oldlen + add, GFP_KERNEL);
 	if (!newv)
-		return;
+		return -ENOMEM;
 	memcpy(newv, old, oldlen);
 	memcpy(newv + oldlen, s, add);
 	prop->value = newv;
 	prop->length = oldlen + add;
+	return 0;
 }
 
-/* the old value is left allocated, as before; it is freed only with the tree */
+static int k618_add_property(struct device_node *np, const char *name,
+			     const void *value, int len)
+{
+	struct property *p;
+	int ret;
+
+	if (of_find_property(np, name, NULL))
+		return 0;
+	p = kzalloc(sizeof(*p), GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+	p->name = kstrdup(name, GFP_KERNEL);
+	p->value = kmemdup(value, len, GFP_KERNEL);
+	p->length = len;
+	if (!p->name || !p->value)
+		ret = -ENOMEM;
+	else
+		ret = of_add_property(np, p);
+	if (ret) {
+		kfree(p->name);
+		kfree(p->value);
+		kfree(p);
+	}
+	return ret;
+}
+
 static int k618_add_u32(struct device_node *np, const char *name, u32 val)
 {
-	struct property *p;
-	int ret;
+	__be32 value = cpu_to_be32(val);
 
-	if (of_find_property(np, name, NULL))
-		return 0;
-	p = kzalloc(sizeof(*p), GFP_KERNEL);
-	if (!p)
-		return -ENOMEM;
-	p->name = kstrdup(name, GFP_KERNEL);
-	p->length = sizeof(val);
-	p->value = kmalloc(sizeof(val), GFP_KERNEL);
-	if (!p->name || !p->value) {
-		kfree(p->name);
-		kfree(p->value);
-		kfree(p);
-		return -ENOMEM;
-	}
-	*(__be32 *)p->value = cpu_to_be32(val);
-	ret = of_add_property(np, p);
-	if (ret) {
-		kfree(p->name);
-		kfree(p->value);
-		kfree(p);
-	}
-	return ret;
+	return k618_add_property(np, name, &value, sizeof(value));
 }
 
-static int k618_add_str(struct device_node *np, const char *name,
-			const char *val)
+static int k618_berlin_pinctrl(struct device_node *np)
 {
-	struct property *p;
-	int ret;
+	static const char states[] = "default\0sleep";
+	struct property *prop;
+	void *names;
 
-	if (of_find_property(np, name, NULL))
+	if (of_property_match_string(np, "pinctrl-names", "default") >= 0)
 		return 0;
-	p = kzalloc(sizeof(*p), GFP_KERNEL);
-	if (!p)
+
+	prop = of_find_property(np, "pinctrl-names", NULL);
+	if (!prop || of_property_count_strings(np, "pinctrl-names") != 2 ||
+	    of_property_match_string(np, "pinctrl-names", "pmx_ts_active") != 0 ||
+	    of_property_match_string(np, "pinctrl-names", "pmx_ts_suspend") != 1)
+		return -EINVAL;
+
+	/* Assign the standard names before the touch driver binds. */
+	names = kmemdup(states, sizeof(states), GFP_KERNEL);
+	if (!names)
 		return -ENOMEM;
-	p->name = kstrdup(name, GFP_KERNEL);
-	p->length = strlen(val) + 1;
-	p->value = kstrdup(val, GFP_KERNEL);
-	if (!p->name || !p->value) {
-		kfree(p->name);
-		kfree(p->value);
-		kfree(p);
-		return -ENOMEM;
-	}
-	ret = of_add_property(np, p);
-	if (ret) {
-		kfree(p->name);
-		kfree(p->value);
-		kfree(p);
-	}
-	return ret;
+	prop->value = names;
+	prop->length = sizeof(states);
+	return 0;
+}
+
+static int k618_prepare_berlin(struct device_node *np)
+{
+	const __be32 *stock_reset;
+	__be32 reset[3];
+	u32 io_supply, x, y, scale;
+	int len, ret;
+
+	stock_reset = of_get_property(np, "goodix,reset-gpio", &len);
+	if (!stock_reset || len != sizeof(reset) ||
+	    of_property_read_u32(np, "vdd-supply", &io_supply) ||
+	    of_property_read_u32(np, "goodix,panel-max-x", &x) ||
+	    of_property_read_u32(np, "goodix,panel-max-y", &y) ||
+	    of_property_read_u32(np, "goodix,super-resolution-factor", &scale) ||
+	    !scale)
+		return -EINVAL;
+
+	memcpy(reset, stock_reset, sizeof(reset));
+	/* Berlin uses a GPIO descriptor with logical reset assertion. */
+	reset[2] = cpu_to_be32(GPIO_ACTIVE_LOW);
+
+	ret = k618_add_property(np, "reset-gpios", reset, sizeof(reset));
+	if (ret)
+		return ret;
+	ret = k618_add_u32(np, "vddio-supply", io_supply);
+	if (ret)
+		return ret;
+	ret = k618_add_u32(np, "touchscreen-size-x", x / scale + 1);
+	if (ret)
+		return ret;
+	ret = k618_add_u32(np, "touchscreen-size-y", y / scale + 1);
+	if (ret)
+		return ret;
+	ret = k618_berlin_pinctrl(np);
+	if (ret)
+		return ret;
+	return k618_add_compat(np, "goodix,gt9916");
 }
 
 static int __init k618_goodix_dt_init(void)
 {
 	struct device_node *np;
-	int i;
+	int i, ret;
 
 	np = of_find_compatible_node(NULL, NULL, K618_NODE_COMPAT);
 	if (!np) {
 		pr_info("k618_goodix_dt: no %s node; nothing to do\n", K618_NODE_COMPAT);
+		return 0;
+	}
+
+	if (berlin) {
+		ret = k618_prepare_berlin(np);
+		if (ret)
+			pr_err("k618_goodix_dt: %pOF Berlin binding failed: %d\n", np, ret);
+		else
+			pr_info("k618_goodix_dt: %pOF prepared for Goodix Berlin SPI\n", np);
+		of_node_put(np);
 		return 0;
 	}
 
@@ -148,8 +202,9 @@ static int __init k618_goodix_dt_init(void)
 	for (i = 0; i < ARRAY_SIZE(k618_add_u32_list); i++)
 		k618_add_u32(np, k618_add_u32_list[i].name,
 			     k618_add_u32_list[i].val);
-	k618_add_str(np, "goodix,default-thp-config-name",
-		     "goodix_cfg_group_vermeer");
+	k618_add_property(np, "goodix,default-thp-config-name",
+			  "goodix_cfg_group_vermeer",
+			  sizeof("goodix_cfg_group_vermeer"));
 
 	pr_info("k618_goodix_dt: %pOF extended for the 6.18 goodix_core\n", np);
 	of_node_put(np);
@@ -158,4 +213,4 @@ static int __init k618_goodix_dt_init(void)
 module_init(k618_goodix_dt_init);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("k618: give vermeer's touch node madrid's goodix 6.18 binding");
+MODULE_DESCRIPTION("k618: adapt the vermeer GT9916 device tree for 6.18");

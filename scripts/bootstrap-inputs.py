@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,11 @@ SPEC = json.loads((PROJECT / 'provenance/input-sources.json').read_text())
 JOBS = min(4, max(1, int(os.environ.get('JOBS', '4'))))
 ENV = dict(os.environ, GIT_TERMINAL_PROMPT='0')
 MARKER = ROOT / '.xiaomi13-k618-upstream'
+WITH_KSU = os.environ.get('WITH_KSU', '1')
+FEATURES = {'ksu': WITH_KSU == '1',
+            'susfs': WITH_KSU == '1' and os.environ.get('WITH_SUSFS', WITH_KSU) == '1'}
+REPOSITORIES = [item for item in SPEC['repositories'] if FEATURES.get(item.get('feature'), True)]
+ACK_REPOSITORIES = [item for item in REPOSITORIES if item['path'].startswith('k618/ws/')]
 
 
 def run(args, **kw):
@@ -191,16 +197,23 @@ def firmware():
         unpack_modules(madrid / (name+'.img'), dest / name)
 
 
-def verify():
-    report = {'repositories': [], 'partitions': [], 'xiaomi_modules': 0}
-    for item in SPEC['repositories']:
+def verify_repositories(repositories):
+    report = []
+    for item in repositories:
         path = ROOT / item['path']
         if item.get('target_tree'):
             if git(path, 'rev-parse', 'HEAD^{tree}', capture=True) != item['target_tree']:
                 raise RuntimeError('SoC integration tree mismatch')
-        elif git(path, 'rev-parse', 'HEAD', capture=True) != item['revision']:
-            raise RuntimeError('Source revision mismatch: '+item['name'])
-        report['repositories'].append({'name': item['name'], 'revision': item['revision']})
+        else:
+            head = git(path, 'rev-parse', 'HEAD', capture=True)
+            if head != item['revision']:
+                raise RuntimeError(f"{item['name']} is at {head}, expected {item['revision']}")
+        report.append({'name': item['name'], 'revision': item['revision']})
+    return report
+
+
+def verify():
+    report = {'repositories': verify_repositories(REPOSITORIES), 'partitions': [], 'xiaomi_modules': 0}
     for item in SPEC['vendor_cache']:
         if git(ROOT/'vendor-study/mods.git', 'rev-parse', item['ref'], capture=True) != item['revision']:
             raise RuntimeError('Vendor cache revision mismatch')
@@ -216,15 +229,7 @@ def verify():
             if not path.resolve().is_relative_to(ROOT) or sha(path) != item['sha256']:
                 raise RuntimeError('Xiaomi module hash mismatch: '+item['module'])
             report['xiaomi_modules'] += 1
-    tools = ['clang/host/linux-x86/clang-r584948c/bin/clang',
-             'rust-toolchain/linux-x86/1.91.1.p3/bin/rustc',
-             'clang-tools/linux-x86/bin/bindgen', 'kernel-build-tools/linux_musl-x86/bin/pahole']
-    for name in tools:
-        if not os.access(ROOT/'k618/ws/prebuilts'/name, os.X_OK):
-            raise RuntimeError('Missing executable toolchain input: '+name)
-    bison_data = ROOT/'k618/ws/prebuilts/build-tools/common/bison/m4sugar/m4sugar.m4'
-    if not bison_data.is_file() or bison_data.stat().st_size == 0:
-        raise RuntimeError('Missing shared Bison data; rerun bootstrap --only sources')
+    verify_toolchain()
     if sha(PROJECT/'assets/qemu-user-static.deb') != SPEC['qemu']['sha256']:
         raise RuntimeError('QEMU package hash mismatch')
     report['status'] = 'passed'
@@ -234,25 +239,50 @@ def verify():
           f'{report["xiaomi_modules"]} pinned Xiaomi modules', flush=True)
 
 
+def verify_toolchain():
+    constants = (ROOT/'k618/ws/common/build.config.constants').read_text()
+    clang = re.search(r'^CLANG_VERSION="(r[\w.]+)"$', constants, re.M)
+    rust = re.search(r'^RUSTC_VERSION="([\w.]+)"$', constants, re.M)
+    if not clang or not rust:
+        raise RuntimeError('Missing Clang or Rust version in ACK build.config.constants')
+    tools = [f'clang/host/linux-x86/clang-{clang[1]}/bin/clang',
+             f'rust-toolchain/linux-x86/{rust[1]}/bin/rustc',
+             'clang-tools/linux-x86/bin/bindgen', 'kernel-build-tools/linux_musl-x86/bin/pahole']
+    for name in tools:
+        if not os.access(ROOT/'k618/ws/prebuilts'/name, os.X_OK):
+            raise RuntimeError('Missing executable toolchain input: '+name)
+    bison_data = ROOT/'k618/ws/prebuilts/build-tools/common/bison/m4sugar/m4sugar.m4'
+    if not bison_data.is_file() or bison_data.stat().st_size == 0:
+        raise RuntimeError('Missing shared Bison data. Rerun bootstrap --only ack.')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--only', choices=['sources', 'firmware', 'all'], default='all')
+    ap.add_argument('--only', choices=['ack', 'sources', 'firmware', 'all'], default='all')
     ap.add_argument('--check', action='store_true', help='Verify an already reconstructed workspace')
     args = ap.parse_args()
     if os.environ.get('K618_LIMITS_VERIFIED') != '1':
         ap.error('Use bash scripts/run-limited.sh bootstrap')
+    if args.check:
+        if args.only == 'ack':
+            try:
+                verify_repositories(ACK_REPOSITORIES)
+                verify_toolchain()
+            except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+                ap.exit(1, f'ACK input validation failed: {error}\n')
+        else:
+            verify()
+        return
     if not MARKER.exists():
         if ROOT.exists() and any(ROOT.iterdir()):
             ap.error('Choose an empty native Linux BUILD_ROOT for upstream reconstruction')
         ROOT.mkdir(parents=True, exist_ok=True)
         MARKER.write_text('Pinned upstream input reconstruction\n')
-    if args.check:
-        verify()
-        return
-    if args.only in ['sources', 'all']:
-        for item in SPEC['repositories']:
+    if args.only in ['ack', 'sources', 'all']:
+        for item in (ACK_REPOSITORIES if args.only == 'ack' else REPOSITORIES):
             print('[source] '+item['name'], flush=True)
             checkout(item)
+    if args.only in ['sources', 'all']:
         vendor_cache()
         download(SPEC['qemu']['url'], PROJECT/'assets/qemu-user-static.deb', SPEC['qemu']['sha256'])
     if args.only in ['firmware', 'all']:

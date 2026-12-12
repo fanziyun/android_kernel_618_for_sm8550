@@ -10,20 +10,25 @@ K70 ROM 的 `audioadsprpcd` 通过旧版 FastRPC ABI 加载智能功放的 DSP �
 
 ## 构建临时镜像
 
-先按[依赖准备](PROVENANCE.zh-CN.md#acquire)和[构建文档](BUILD.zh-CN.md)准备工作区，并用同一个 `BUILD_ROOT` 构建基础的 GKI、SoC 和 Techpack 模块。以下四个输入必须来自同一套 **K70** ROM。这里假设已将各分区提取到 `$HOME/Color17_vermeer`，实际路径可自行指定。
+先按[依赖准备](PROVENANCE.zh-CN.md#acquire)准备工作区。以下四个输入来自同一套 **K70** ROM。示例中，各分区已提取到 `$HOME/Color17_vermeer`。升级 ACK 后，用新快照的 `BUILD_ROOT` 加 `--rebuild` 重新应用 `k618_ports.py`，然后编译 GKI、SoC、Techpack 和 K70 板级模块。
 
 ```bash
 rom="$HOME/Color17_vermeer"
-bash scripts/run-limited.sh build-vermeer-audio \
+WITH_KSU=0 VERMEER_SMOKE=1 VERMEER_TAG=lts-smoke \
+  bash scripts/run-limited.sh build-vermeer-audio --rebuild \
   "$rom/vb-rd/lib/modules" \
   "$rom/romx/vendor_dlkm_a/lib/modules/modules.load" \
   "$rom/super/odm/firmware" \
   "$rom/init_boot.img"
 ```
 
-默认下载固定的 MiCode 源码归档并校验 SHA-256；离线环境可以把同一归档路径作为第五个参数。输出为 `dist/vermeer-audio/boot.img` 和 `boot.sha256`，构建不会连接手机或刷写。实机试用前先确认 `fastboot getvar product` 返回 `vermeer`，只用 `fastboot boot dist/vermeer-audio/boot.img` 临时启动。
+构建固定的 MiCode 源码归档前会核对 SHA-256。已有音频归档时，可把路径作为第五个参数。上述命令生成 `dist/vermeer-audio/lts-smoke/boot.img` 和 `boot.sha256`。`VERMEER_SMOKE=1` 省略 K70 触控驱动，便于验证基本启动。实机试用前先确认 `fastboot getvar product` 返回 `vermeer`，然后用 `fastboot boot dist/vermeer-audio/lts-smoke/boot.img` 临时启动。
+
+去掉 `WITH_KSU=0 VERMEER_SMOKE=1` 可构建带 KernelSU、SUSFS 和 K70 触控的镜像。触控驱动随当前 ACK 编译，离线时可用 `VERMEER_TOUCH_ARCHIVE` 指定固定的 MiCode 触控源码归档。
 
 设置 `VERMEER_TAG=display-test` 时，产物写入 `dist/vermeer-audio/display-test/`。使用 `CONT_SPLASH=0` 可让 DSI 走完整的面板初始化，用 `BL_LEVEL` 可指定完整初始化时的 DCS 亮度，默认 `0` 由面板与背光配置决定。
+
+需要抓开机日志时，在构建命令前加 `LOG_PART=rawdump`。镜像启动时，`k618_probe` 在 UFS 的 `rawdump` 分区可用后写入 Linux 内核日志。重启回可用系统后，可用 `k618_ph_read.sh` 读取记录。构建时省略 `LOG_PART`，K70 音频试用镜像默认关闭分区日志。
 
 ## 首次试机时重建相机 GPU 缓存
 

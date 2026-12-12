@@ -4,6 +4,7 @@ set -euo pipefail
 [ "${K618_LIMITS_VERIFIED:-}" = 1 ] || { echo 'Use bash scripts/run-limited.sh prepare to enforce resource limits.' >&2; exit 2; }
 . "$(dirname -- "${BASH_SOURCE[0]}")/project-env.sh"
 if [ -f "$BUILD_ROOT/.xiaomi13-k618-ready" ]; then
+  k618_check_ack
   echo "Already prepared: $BUILD_ROOT"
   exit 0
 fi
@@ -26,12 +27,17 @@ tar --no-same-owner --zstd -xf assets/support-inputs.tar.zst -C "$BUILD_ROOT"
 mkdir -p "$AK3_SOURCE"
 tar --no-same-owner --zstd -xf assets/anykernel3.tar.zst -C "$AK3_SOURCE" --strip-components=1
 python3 "$PROJECT_ROOT/scripts/relocate.py" "$BUILD_ROOT"
-for relative in k618/ws/common k618/KernelSU k618/src/fuxi k618/soc; do
+checkouts=(k618/ws/common k618/src/fuxi k618/soc)
+if [ "$WITH_KSU" = 1 ]; then
+  checkouts+=(k618/KernelSU)
+fi
+for relative in "${checkouts[@]}"; do
   # These are newly extracted repositories inside our marked, independent build root.
   git -C "$BUILD_ROOT/$relative" reset --hard HEAD
   git -C "$BUILD_ROOT/$relative" clean -fdx > "$BUILD_ROOT/clean-$(basename "$relative").log"
 done
-# A cache made before the current SoC patch or without the 13 Ultra ToF source cannot build this tree.
+k618_check_ack
+# Also require the recorded SoC integration and 13 Ultra ToF sources.
 want=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["target_tree"])' "$PROJECT_ROOT/provenance/soc-baseline.json")
 [ "$(git -C "$K618/soc" rev-parse 'HEAD^{tree}')" = "$want" ] &&
   [ -f "$K618/src/ishtar/tree/drivers/input/stmvl53l5/stmvl53l5_module.c" ] || {
@@ -39,7 +45,9 @@ want=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["target_
   exit 2
 }
 git -C "$K618/soc" config core.excludesFile "$PROJECT_ROOT/kernel-6.18/k618_soc_gitignore.txt"
-git -C "$K618/KernelSU" remote set-url origin https://github.com/tiann/KernelSU.git
+if [ "$WITH_KSU" = 1 ]; then
+  git -C "$K618/KernelSU" remote set-url origin https://github.com/tiann/KernelSU.git
+fi
 python3 - "$BUILD_ROOT" <<'PY'
 from pathlib import Path
 import shutil, sys

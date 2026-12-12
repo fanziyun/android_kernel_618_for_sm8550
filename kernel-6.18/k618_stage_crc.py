@@ -79,8 +79,6 @@ def main(argv):
     checked = bad = nowhere = 0
     for m in sorted(imp):
         for sym, crc in sorted(imp[m].items()):
-            if sym in ("module_layout",):
-                continue
             prov = exp.get(sym)
             if prov:
                 checked += 1

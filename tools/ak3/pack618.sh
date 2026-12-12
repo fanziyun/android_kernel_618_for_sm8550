@@ -24,21 +24,15 @@ case $(head -c4 "$w/img/ramdisk" | od -An -tx1 | tr -d '[:space:]') in
 	*) echo "::error::$(basename "$img")'s ramdisk is not lz4; see this script's head" >&2; exit 1;;
 esac
 
-# the install script sets the whole command line, so its list must be the image header's, item for
-# item and in order -- then the flashed header carries exactly the image's
-tr ' ' '\n' < "$w/cmdline.txt" | sed '/^$/d' > "$w/want.txt"
-awk '/^k618_cmdline="$/ {on = 1; next} on && /^";$/ {on = 0} on' "$here/anykernel-618.sh" | sed '/^$/d' > "$w/have.txt"
-if grep -q -e '|' -e '&' -e '\\' -e '"' "$w/have.txt"; then
-	echo "::error::an item of k618_cmdline carries | & \\ or \", which the install script's sed cannot" >&2
+# The installer uses this command line to update the split boot header.
+[ -s "$w/cmdline.txt" ] || { echo 'Missing boot command line' >&2; exit 1; }
+if grep -q -F -e '|' -e '&' -e '\' "$w/cmdline.txt"; then
+	echo 'Unsupported character in the boot command line' >&2
 	exit 1
 fi
-if ! diff -u "$w/want.txt" "$w/have.txt" > "$w/cmddiff.txt"; then
-	echo "::error::$(basename "$img")'s command line and anykernel-618.sh's k618_cmdline disagree:" >&2
-	sed -n '4,$p' "$w/cmddiff.txt" | sed 's/^-/image only: /; s/^+/script only: /' >&2
-	exit 1
-fi
-echo "command line: $(wc -l < "$w/want.txt") items, the image's and anykernel-618.sh's the same, in order"
 
-AK3_INSTALL="$here/anykernel-618.sh" AK3_EXTRA="$w/img/ramdisk=ramdisk-new.cpio.lz4" bash "$here/pack.sh" "$w/img/kernel" "$out" ${3:+"$3"}
+AK3_INSTALL="$here/anykernel-618.sh" \
+AK3_EXTRA="$w/img/ramdisk=ramdisk-new.cpio.lz4 $w/cmdline.txt=k618-cmdline.txt" \
+	bash "$here/pack.sh" "$w/img/kernel" "$out" ${3:+"$3"}
 echo "from $(basename "$img"): kernel $(stat -c %s "$w/img/kernel") B (sha256 $(sha256sum "$w/img/kernel" | cut -c1-16)), ramdisk $(stat -c %s "$w/img/ramdisk") B (lz4)"
 unzip -l "$out" | grep -E "Image|ramdisk-new" | sed 's/^/  /'

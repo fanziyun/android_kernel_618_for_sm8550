@@ -2,8 +2,10 @@
   {
     "component": "android-common",
     "url": "https://android.googlesource.com/kernel/common",
-    "revision": "ff4a6c3bb0f471a9dd186293a47b62c83829b97d",
-    "version": "6.18.32"
+    "revision": "3a182c7628ca5d85d08438b5772e0033a5a6b35a",
+    "version": "6.18.67",
+    "branch": "android17-6.18-lts",
+    "kmi_generation": 6
   },
   {
     "component": "soc-foundation",
@@ -36,6 +38,14 @@
     "revision": "7d10d738b2c4299f3b8549c61a01ece39f19c788",
     "branch": "zeus-s-oss",
     "scope": "selected sparse touch component"
+  },
+  {
+    "component": "vermeer-touch-source",
+    "url": "https://github.com/MiCode/vendor_xiaomi_proprietary_touch-driver",
+    "revision": "c286ab85f4982c9b5967e18405f4e2da0332ce4d",
+    "branch": "popsicle-w-oss",
+    "scope": "Goodix 9615v and Xiaomi TouchFeature",
+    "archive_sha256": "203b5441702b8f9c89a1d7a7b7d3d9ccd9e954dc9e07bca087b9210a87733871"
   },
   {
     "component": "xiaomi-13-ultra-tof-source",
@@ -73,7 +83,7 @@
   {
     "component": "installer-test-qemu",
     "version": "8.2.2+ds-0ubuntu1.18",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/universe/q/qemu/qemu-user-static_8.2.2+ds-0ubuntu1.18_amd64.deb",
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/universe/q/qemu/qemu-user-static_8.2.2%2Bds-0ubuntu1.18_amd64.deb",
     "sha256": "5bb397f66063efa349f6fd5cb3b68cd96f29edd0994e4ba5115cf0859a716bf0",
     "scope": "optional installer emulation"
   }

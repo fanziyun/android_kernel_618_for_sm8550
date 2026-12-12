@@ -12,6 +12,10 @@ bash scripts/run-limited.sh build
 
 入口依次编译 GKI、SoC、Techpack 和设备专用模块，生成匹配 ramdisk / boot.img / ZIP，并自动执行静态校验。全程强制 **12 GiB 内存上限、10 GiB 高水位、1 GiB 交换上限、四核 CPU**，默认四任务；需要时用 `JOBS=2 bash scripts/run-limited.sh build` 降低并发。
 
+默认构建同时内置 KernelSU 和 SUSFS。裸启动测试用 `WITH_KSU=0`，只内置 KernelSU 用 `WITH_KSU=1 WITH_SUSFS=0`。在 `bootstrap`、`build` 和单独运行的 `verify` 前使用同一组开关。从已经打过 SUSFS 补丁的工作区切换到关闭 SUSFS 的配置时，使用一份干净的 ACK 工作区。
+
+LTS 镜像默认使用随当前 ACK 编译的模块。旧版 Madrid 闭源模块的版本 CRC 对应旧 KMI，打包时仍逐项校验模块的导入 CRC。切换 ACK 快照后先准备匹配的 `BUILD_ROOT`，再构建。
+
 | 输出 | 用途 |
 |:--|:--|
 | `dist/release/boot.img` | 内置模块层的内核，ramdisk 为同一模块层，可用于 fastboot |
@@ -72,7 +76,7 @@ fastboot boot dist/release/boot.img
 
 | 项目 | 说明 |
 |:--|:--|
-| root 管理器 | 内核内置 KernelSU v3.3.1（版本号 32680）与 SUSFS v2.3.0。内置的 KernelSU 只认官方 KernelSU 管理器的签名：KernelSU 分支版本的管理器会显示“未安装”，并提示用 LKM 方式安装。LKM 方式不适用于本内核：KernelSU 已编进内核，LKM 模块是给不带 KernelSU 的内核用的。请使用官方管理器；以前用 LKM 修补过 init_boot 的，最好刷回原厂 init_boot（不刷也能开机，只是每次开机加载旧模块都会失败）。 |
+| root 管理器 | 默认镜像内置 KernelSU v3.3.1（版本号 32680）和 SUSFS v2.3.0，请用官方 KernelSU 管理器。确认安装的镜像已内置 KernelSU 后，可以把以前经 LKM 修补的 `init_boot` 换回原厂版本。使用 `WITH_KSU=0` 构建时，保留与该镜像相容的 root 配置。 |
 | bootloader 徽标后黑屏 | 正常现象：从 bootloader 徽标到开机动画之间屏幕是黑的。启动参数带 `msm_drm.k618_cont_splash=0`，内核不接管 bootloader 点亮的屏幕，而是重新给面板上电、画出自己的第一帧。这样 `fastboot boot` 也能正常显示：那种启动方式下 bootloader 不留下亮着的屏幕可供接管。 |
 | 小米 13 的触摸 | 按触摸固件名（`st_fts_m3`）自动采用 13 原厂在指纹路径上的规则；`dmesg \| grep "fingerprint rules"` 可看到当前手机用的规则。 |
 
