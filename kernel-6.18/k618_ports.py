@@ -13,8 +13,8 @@ LZ4_PIN = "83376b665fe6742171407350bb51e963215d6088"	# kernel.yml's lz4 ref
 CHANGES = []
 
 
-def change(name, edits):
-    CHANGES.append((name, edits))
+def change(name, edits, variants=()):
+    CHANGES.append((name, edits, variants))
 
 
 # ---- psci_idle_resched: recheck pending work before entering firmware idle.
@@ -799,6 +799,9 @@ static enum folio_references folio_check_references(struct folio *folio,
 # recompresses what stayed untouched since the round before, and the size taken from disksize_mb.
 # All four are module parameters (/sys/module/zram/parameters/), for the module's switches.
 ZR = "drivers/block/zram/zram_drv.c"
+ZRAM_PRIMARY = "\tcomp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);\n"
+ZRAM_RECOMP = "\tzram_set_recomp_default(zram);\t/* k618 port zram_tiered */\n"
+ZRAM_RESET_TAIL = "\tatomic_set(&zram->pp_in_progress, 0);\n\treset_bdev(zram);\n"
 change("zram_tiered", [
     (ZR, "#include <linux/kernel_read_file.h>\n",
      "#include <linux/kernel_read_file.h>\n#include <linux/freezer.h>\n#include <linux/kthread.h>\n"
@@ -902,12 +905,8 @@ static void zram_set_recomp_default(struct zram *zram)
 #endif
 }
 """, 1),
-    (ZR, "\tzram_comp_params_reset(zram);\n\tcomp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);\n",
-     "\tzram_comp_params_reset(zram);\n\tcomp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);\n"
-     "\tzram_set_recomp_default(zram);\t/* k618 port zram_tiered */\n", 1),
-    (ZR, "\treset_bdev(zram);\n\n\tcomp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);\n}\n",
-     "\treset_bdev(zram);\n\n\tcomp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);\n"
-     "\tzram_set_recomp_default(zram);\t/* k618 port zram_tiered */\n}\n", 1),
+    (ZR, "\tatomic_set(&zram->pp_in_progress, 0);\n\tzram_comp_params_reset(zram);\n" + ZRAM_PRIMARY,
+     "\tatomic_set(&zram->pp_in_progress, 0);\n\tzram_comp_params_reset(zram);\n" + ZRAM_PRIMARY + ZRAM_RECOMP, 1),
     (ZR, "\tdisksize = memparse(buf, NULL);\n\tif (!disksize)\n\t\treturn -EINVAL;\n",
      "\tdisksize = memparse(buf, NULL);\n\tif (!disksize)\n\t\treturn -EINVAL;\n"
      "\t/* k618 port zram_tiered: disksize_mb decides the size */\n"
@@ -1057,7 +1056,11 @@ static void zram_bio_discard(""", 1),
      "\t\tnum_devices--;\n\t}\n\n\tzram_recomp_start();\t/* k618 port zram_tiered */\n\treturn 0;\n\nout_error:\n", 1),
     (ZR, "static void __exit zram_exit(void)\n{\n\tdestroy_devices();\n}\n",
      "static void __exit zram_exit(void)\n{\n\tzram_recomp_stop();\t/* k618 port zram_tiered */\n\tdestroy_devices();\n}\n", 1),
-])
+], variants=([
+    # LTS restores the primary compressor earlier, in zram_destroy_comps().
+    (ZR, tail + "}\n", tail + ZRAM_RECOMP + "}\n", 1)
+    for tail in (ZRAM_RESET_TAIL + "\n" + ZRAM_PRIMARY, ZRAM_RESET_TAIL)
+],))
 
 
 # ---- initramfs_last: the order in which the kernel unpacks its ramdisks. `fastboot boot` takes
@@ -1373,19 +1376,26 @@ static int __init look_around_init(void)
 }
 late_initcall(look_around_init);
 """
-change("look_around", [
+LA_HOOK = "\t\t\ttrace_android_vh_look_around(&pvmw, folio, vma, &referenced);\n"
+LA_LRU_STUBS = [
+    "#else\nstatic bool lru_gen_set_refs(" + args + ")\n{\n\treturn false;\n}\n#endif /* CONFIG_LRU_GEN */\n"
+    for args in ("struct folio *folio", "struct folio *folio, const vm_flags_t vm_flags")
+]
+change("look_around", [], variants=([
     (RM, "\t\t} else if (pvmw.pte) {\n\t\t\tif (ptep_clear_flush_young_notify(vma, address,\n"
      "\t\t\t\t\t\tpvmw.pte))\n\t\t\t\treferenced++;\n",
      "\t\t} else if (pvmw.pte) {\n"
-     "\t\t\t/* k618 port look_around: the classic LRU's call of the hook (mm/vmscan.c) */\n"
-     "\t\t\ttrace_android_vh_look_around(&pvmw, folio, vma, &referenced);\n"
-     "\t\t\tif (ptep_clear_flush_young_notify(vma, address,\n"
+     "\t\t\t/* k618 port look_around: the classic LRU's call of the hook (mm/vmscan.c) */\n" + LA_HOOK
+     + "\t\t\tif (ptep_clear_flush_young_notify(vma, address,\n"
      "\t\t\t\t\t\tpvmw.pte))\n\t\t\t\treferenced++;\n", 1),
-    (VS, "#else\nstatic bool lru_gen_set_refs(struct folio *folio)\n{\n\treturn false;\n}\n"
-     "#endif /* CONFIG_LRU_GEN */\n",
-     "#else\nstatic bool lru_gen_set_refs(struct folio *folio)\n{\n\treturn false;\n}\n"
-     "#endif /* CONFIG_LRU_GEN */\n\n" + LA_VS, 1),
-])
+    (RM, "\t\t\tif (pte_present(pteval))\n"
+     "\t\t\t\tyoung = ptep_clear_flush_young(vma, address, pvmw.pte);\n"
+     "\t\t\tyoung |= mmu_notifier_clear_flush_young(vma->vm_mm, address,\n",
+     "\t\t\tif (pte_present(pteval)) {\n"
+     "\t\t\t\t/* k618 port look_around: scan only present PTEs. */\n\t" + LA_HOOK
+     + "\t\t\t\tyoung = ptep_clear_flush_young(vma, address, pvmw.pte);\n"
+     "\t\t\t}\n\t\t\tyoung |= mmu_notifier_clear_flush_young(vma->vm_mm, address,\n", 1),
+], [(VS, stub, stub + "\n" + LA_VS, 1) for stub in LA_LRU_STUBS]))
 
 # ---- kswapd_mid + reclaim_cpus: kswapd and the kcompressd threads (below) on the middle clusters,
 # looked at again each time they are woken. Measured on the phone (its 5.15 kernel, twelve large
@@ -1807,7 +1817,7 @@ static inline unsigned int kcompressd_retry(struct list_head *written, struct lr
 """
 SI = "/*\n * shrink_inactive_list() is a helper for shrink_node().  It returns the number\n * of reclaimed pages\n */\n"
 WO = "/*\n * We may have stale swap cache pages in memory: notice\n * them here and get rid of the unnecessary final write.\n */\n"
-change("kcompressd", [
+KC_EDITS = [
     ("mm/swap.h", "void __swap_writepage(struct folio *folio, struct swap_iocb **swap_plug);\n",
      "void __swap_writepage(struct folio *folio, struct swap_iocb **swap_plug);\n"
      "/* k618 port kcompressd: mm/page_io.c, and its second pass in mm/vmscan.c */\n"
@@ -1821,7 +1831,6 @@ change("kcompressd", [
      "\tif (kcompressd_queue(folio))\t/* k618 port kcompressd */\n"
      "\t\treturn 0;\t/* still locked: a kcompressd thread writes it */\n"
      "\t__swap_writepage(folio, swap_plug);\n\treturn 0;\nout_unlock:\n", 1),
-    (VS, SI, KC_VS + SI, 1),
     (VS, "\tLIST_HEAD(folio_list);\n\tunsigned long nr_scanned = 0;\n\tunsigned int nr_reclaimed = 0;\n",
      "\tLIST_HEAD(folio_list);\n\tLIST_HEAD(written);\t/* k618 port kcompressd: kcompressd_written() */\n"
      "\tunsigned long nr_scanned = 0;\n\tunsigned int nr_reclaimed = 0;\n", 1),
@@ -1831,7 +1840,18 @@ change("kcompressd", [
     (VS, "\tlru_note_cost_unlock_irq(lruvec, file, stat.nr_pageout,\n\t\t\t\t\tnr_scanned - nr_reclaimed);\n",
      "\tlru_note_cost_unlock_irq(lruvec, file, stat.nr_pageout,\n\t\t\t\t\tnr_scanned - nr_reclaimed);\n"
      "\tnr_reclaimed += kcompressd_retry(&written, lruvec, sc);\t/* k618 port kcompressd */\n", 1),
-])
+]
+
+
+def kcompressd(root):
+    with open(os.path.join(root, VS), encoding="utf-8") as source:
+        vmscan = source.read()
+    code = KC_VS
+    if "\t\tstruct list_head *list, bool do_rotate)\n" in vmscan:
+        # Match the LTS inactive-LRU putback behavior for folios left by the second pass.
+        code = code.replace("move_folios_to_lru(lruvec, written);",
+                            "move_folios_to_lru(lruvec, written, true);")
+    return apply_change(root, "kcompressd", [*KC_EDITS, (VS, SI, code + SI, 1)])
 
 
 def done(t, old, new):
@@ -1841,12 +1861,20 @@ def done(t, old, new):
     return new in t and old not in t
 
 
-def apply_change(root, name, edits):
+def apply_change(root, name, edits, variants=()):
     texts = {}
-    for f, _, _, _ in edits:
+    variant_edits = [edit for alternatives in variants for edit in alternatives]
+    for f, _, _, _ in (*edits, *variant_edits):
         if f not in texts:
             with open(os.path.join(root, f), encoding="utf-8", newline="") as fh:
                 texts[f] = fh.read()
+    edits = list(edits)
+    for alternatives in variants:
+        matches = [(f, old, new, n) for f, old, new, n in alternatives
+                   if texts[f].count(old) == n or done(texts[f], old, new)]
+        if len(matches) != 1:
+            raise SystemExit(f"k618_ports: {name}: expected exactly one source variant, found {len(matches)}")
+        edits.append(matches[0])
     have = [done(texts[f], old, new) for f, old, new, n in edits]
     if all(have):
         return "already applied"
@@ -1971,8 +1999,9 @@ def main(argv):
     print(f"k618_ports: lz4: {lz4(root)}")
     print(f"k618_ports: wake_holds: {run515(root, 'wake_holds.py', '1')}")
     print(f"k618_ports: wakelock_blocker: {run515(root, 'wakelock_blocker.py', '--defaults')[:90]}")
-    for name, edits in CHANGES:
-        print(f"k618_ports: {name}: {apply_change(root, name, edits)}")
+    for name, edits, variants in CHANGES:
+        print(f"k618_ports: {name}: {apply_change(root, name, edits, variants)}")
+    print(f"k618_ports: kcompressd: {kcompressd(root)}")
     return 0
 
 
