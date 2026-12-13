@@ -79,6 +79,88 @@ logcat -d -t 2000 -s MIALGO | grep ALGO_IE_Init
 )
 ```
 
+## 2026-12-14 原厂相机对照结果
+
+### 原厂取景框花屏和旧画面闪回
+
+高通页表驱动解除映射时会记录需要刷新地址转换缓存的私有标记。5.15 的 `iommu_iotlb_sync()` 只要有回调就会调用它。6.18 还要求通用的 `gather` 中有有效地址范围。高通驱动只设了 `deferred_flush`，没有填范围，导致同步被跳过。相机复用同一个设备地址时，硬件仍可能访问上一帧的物理内存，表现为局部绿条、色块或短暂闪回先前的视角。
+
+[适配脚本](../kernel-6.18/k618_fix618.py) 在 `arm-smmu.c` 中把实际解除映射的长度 `ret` 加入非排队的 `gather`，由内核在一次 DMA 解映射结束时统一刷新。排队路径仍按原机制处理。合入后要用上面的 `--rebuild` 重编 SoC 模块，复用先前编译的模块会漏掉修复。保留原厂人脸、防抖和动态帧率设置。
+
+用 `fastboot boot` 临时启动 `camera-iotlb-20261213`。手机加载的 `arm_smmu.ko` Build ID 为 `79d08ef6fe22b910ac28358647afa1f309c0e660`。对照版 `camera-fastrpc-llc-20261213` 已包含 SOF 和 FastRPC LLC 改动，仍可复现。两版打包模块中仅 `arm_smmu.ko` 的可执行代码不同。两次构建的内核镜像及实拍场景也有差异。
+
+在 ICP 域中，统计长度为 `0x256000` 的预览缓冲区复用同一 IOVA 并更换物理首地址的情况。旧 6.18 三轮中 726/1438 次在复用前未见 TLBI，修复版为 0/1068。修复版前两轮跟踪有覆盖，第三轮完整记录 312597 个事件，396 次换绑前均已刷新。跟踪能确定刷新顺序，不能直接读取硬件实际使用的物理页。
+
+### 取景画面验证
+
+拍照模式交替点击 0.6× 和 1×，目标间隔分别为 450 ms（20 次）和 210 ms（40 次）。按按钮实际高亮的时刻对齐。绿条统计覆盖整段录屏的取景区域。旧画面闪回只统计最后选中 1× 后 0.5 至 2.5 秒内，静物相对首帧的倍率从至少 0.95 跌到低于 0.90 的次数。
+
+| 内核 | 轮数 | 绿条帧数 | 稳定后旧画面闪回次数 |
+| --- | ---: | ---: | ---: |
+| 原厂 5.15 | 2 | 0 | 0 |
+| 旧 6.18 | 3 | 16 | 11 |
+| 修复版 6.18 | 3 | 0 | 0 |
+
+旧版两次 450 ms 测试分别有 6、10 帧绿条和 6、5 次闪回，210 ms 那轮未复现。修复版三轮稳定窗口的 216 帧均可匹配。追加一轮拍照测试确认 20 次切换，735 帧未检出绿条，稳定窗口内 72 帧的相对倍率为 0.99964 至 1.00011。
+
+固定倍率录像时，在录屏第 2 至 12 秒取景区每隔一个像素采样。绿色分量比红、蓝分量都高出 100 以上的采样点超过 100 个时记为异常。三版各检查 601 帧，旧 6.18 有 461 帧达到阈值，5.15 和修复版均为零。另在修复版录像待机界面确认 10 次有效切换，未见绿条。最后回到 1× 半秒后至录屏结束，取景区相邻帧平均亮度变化最大为 0.38（满量程 255）。
+
+### 12 月 14 日重新打包复测
+
+使用 `build-vermeer-audio` 复用已重编的 SoC 模块，生成 `camera-iotlb-20261214/boot.img`。镜像 SHA-256 为 `7378784623ff2d2c0c4ab798c5d0f9f10a01ca912e6f417306bd3812e2e01d8e`。临时启动后已核对 SMMU 模块 Build ID，系统枚举 10 个摄像头。原厂拍照模式确认 20 次切镜，736 帧录屏未检出绿条，回到 1× 后稳定窗口的 73 帧均可匹配，未出现旧画面闪回。
+
+[录像帧间隔问题](VERMEER-CAMERA-FRAME-INTERVAL.zh-CN.md)单独跟踪，延后处理。
+
+### 相机服务崩溃的证据边界
+
+旧版一次冷启动复现 CDSP domain 3 通知、FastRPC 调用返回 0x8000040d、同线程 SIGSEGV。另一次有 libSNPE.so +0xa67ae8 回溯。修复版先后 20 次打开和退出成功，最近一次录像后四轮 PID 2742 不变，均枚举 10 个设备。现有跟踪不能证明每次远端异常均由漏刷新引起。启动时探测未完成、服务崩溃后重新注册、等待 DSP 请求返回都可能表现为零摄像头，需按时间线区分。
+
+## 2026-12-13 相机崩溃与录像问题排查
+
+2026-12-13，在 6.18.67 上切换相机模式时，provider 于 07:18:09 和 07:18:29 两次崩溃。调用栈均经过 `libXMFaceFocus.so` 的模型释放流程、`Snpe_SNPE_Delete`、SNPE 析构和 C++ 异常展开，最终尝试执行 `libSNPE.so` 的只读数据页（报告偏移 `0xa67ae8`）。随后 CameraService 移除全部相机设备，取景停止。该栈确认了崩溃路径，尚不能确定最初触发异常的原因。当前 GPU 缓存 SHA-256 与此前 R5 测试记录一致，不能直接归因于旧缓存。
+
+关闭 FaceXM 的实验未解决录像抽动，已将 `persist.vendor.camera.face.fddisable` 恢复为 `0`。关闭功能不作为修复方案。
+
+录像日志中的 `IS0519`（请求 480 Hz、估算约 466 Hz）和掉帧提示也出现在保存的原厂 5.15 日志中；小米公开的 5.15 相机源码同样会拒绝 `CAM_SENSOR_START` 状态下的配置包。因此不能仅凭这两类日志修改陀螺仪频率或删除传感器状态检查。需继续核对帧同步和异常展开兼容性。
+
+### SNPE 异常恢复候选补丁（尚未部署）
+
+07:57:06 复现时，在 `__cxa_throw` 入口捕获 `DlSystem::RuntimeException`，消息为 `QnnContext_free() failed: 10010`。SNPE 的 `__cxa_throw` 和 `__gxx_personality_v0` 实际绑定 VNDK v33 的 libc++，但清理路径 `0x14e2e8` 直接调用 SNPE 内置的恢复函数 `0x826a14`；其游标随后被交给系统 libc 的展开接口，造成 ABI 不匹配。该证据解释异常处理中的二次崩溃，尚未解释 QNN 最初为何释放失败。
+
+`scripts/patch-vermeer-snpe-resume.py` 仅接受 SHA-256 为 `88f8781476d7f2ad2d851162529859114e55c53ae8a7f5eb2c5c4063dac416c6` 的原库，将该恢复入口的 48 字节替换为调用系统 `_Unwind_Resume` 的跳板。脚本只生成新文件，不安装，不修改段权限，也不关闭任何相机算法。候选 SHA-256 为 `854c3aa75e9128d04798ca07f64e4b490ae332e9a45294a6d47e7a866a320647`。
+
+独立测试程序在析构清理后恢复同一个整数异常：原库在 `__unw_get_proc_info` / `_Unwind_GetLanguageSpecificData` 路径发生 SIGSEGV；候选库三次返回 `caught=73 cleanup=1`。测试没有打开相机，也没有调用 DSP。这是异常恢复入口的对照验证，不能代替真实相机模式切换、模型释放及录像测试。候选尚未加载到相机服务。
+
+相机服务重新启动后，进程 5172 的主线程持续阻塞于 FastRPC。读取其正在等待的调用参数确认：`handle=0`、`sc=0x20200`，加载 URI 为 `file:///libsns_direct_channel_skel.so?sns_direct_channel_skel_handle_invoke&_modver=1.0&_dom=adsp`。`/sys/kernel/debug/adsprpc/vendor.qti_5172_0` 显示 sensors PD、无 SMMU fault 且有同一未完成上下文。实际运行的是打包脚本选取的 Xiaomi 5.15 FastRPC 移植，不能用未加载的新版 `dsp-kernel` 代码推断其超时行为。此阻塞使服务无法注册设备，CameraService 因而显示 0 个摄像头；重启服务没有恢复它。诊断 uprobe 已移除，当前原库哈希未变。
+
+### 6.18 取景卡顿、帧跳变与画面冻结的 SOF 请求回归
+
+5.15 与其可读反编译伪码在正常请求完成时都保留了实际请求号。原厂 `camera.ko` 的 SHA-256 为 `3713d4ae6276a9a2c4a74b65556013ca7b9717b1e3c94d37a62605010dbe177c`，伪码 `camera.pdg.c` 的 SHA-256 为 `27eec07b56155c144f43246ce98f4942f4d77c1cf28717dad1a38e5b341651ff`。伪码约第 244086 行从 active request 选出非 bubble 请求，约第 244100 行把选出的 `uVar9` 作为 SOF 请求号传入。公开 5.15 C 参考 `__cam_isp_ctx_epoch_in_applied()` 也在约第 2990 行调用 `__cam_isp_ctx_send_sof_timestamp(ctx_isp, request_id, sof_event_status)`。只有没有可用请求的空闲帧才明确传 `0`。
+
+6.18 的同一正常完成路径曾把 `request_id` 写成常量 `0`。这样 SOF 时间戳与已完成请求失去关联；后续实时请求继续等待，表现就是取景周期性卡顿、前后帧跳变、撕裂和画面冻结，录像时同一同步链也会抽动。修复由 [k618_tp_fix.py](../kernel-6.18/k618_tp_fix.py) 在构建时精确替换这一处完成路径，继续把实际 `request_id` 交给 SOF。没有关闭人脸、对焦、EIS 或 OIS。另一处没有日志触发证据支撑的 AUP/RUP 推测修改已经撤回，当前补丁只保留两版源码共同证明的这一项行为。
+
+新的临时验证镜像位于 `dist/vermeer-audio/camera-sof-fix-20261213-v2/boot.img`，SHA-256 为 `aa65426f32a02b7b0abfc731f600c85adefe1015a87a2ae2fc5f8f0edb0fbbde`，大小 89542656 字节。构建时 5 组 Techpack 全部成功，332 个模块的 20046 个版本化导入均有一致提供者；内核导出表和 CRC 与基线相同，共 18276 项。镜像内 `camera.ko` 的 SHA-256 为 `a9fc1bc576983d9231e371da04db434078f6f56c6423388c2c5126852d3ee15b`，与打包 stage 文件逐字节一致。反汇编确认 `__cam_isp_ctx_epoch_in_applied` 的正常完成分支把选出的请求号放入 `x1` 后调用 `__cam_isp_ctx_send_sof_timestamp`，无请求的空闲分支仍传零。
+
+该镜像已通过构建与镜像完整性检查，尚未完成 6.18 实机取景和录像验收。电脑当前看不到 ADB、Fastboot 或对应 USB 设备，手机恢复连接后仍需保持人脸、对焦和防抖开启，连续检查照片取景、镜头及模式切换、1080P 30/60 帧录像、`Skip Frame`、SOF 请求和 CameraService 摄像头数量。
+
+### 6.18 provider 冷启动竞态
+
+原厂 5.15 没有 provider 重启补丁，也没有在主 QTI provider 与外部 UVC provider 的 init 配置之间声明额外的 `before`/`after` 依赖。保存的 5.15 运行状态中，两个 provider 各发布一次：外部 UVC provider 本身是 0 个设备，主 QTI provider 提供 10 个设备。原版能够工作，是因为首次枚举时所需的相机硬件和模块已经可用，外层 provider 的注册没有让主 provider 丢失设备表。这里的启动顺序是实际时序满足前提出的结果，不是原版代码中的显式保证。
+
+6.18 冷启动把这个时序关系打破了。日志中的外层 UVC provider 在约 10.116 秒启动，主 QTI provider 在约 10.443 秒启动，而 wide、front、ultra、macro 四个实体的探测完成时间是约 11.594、12.546、12.661 和 12.841 秒。主 provider 先完成空列表枚举，CameraService 随后一直显示 0 个摄像头。实测先重启主 provider、再重启外层 provider 后，CameraService 恢复为 10 个设备，其中 4 个是普通相机。
+
+最终候选修复在 `k618_probe` 中做两次定时刷新：第 30 秒结束主 QTI provider，第 45 秒结束外层 UVC provider，由 Android init 自动拉起。修复没有关闭人脸、对焦、OIS/EIS 或其它相机算法。构建产物 `modules.options` 已确认两个完整进程路径和两个时间参数都已写入；`k618_probe.ko` 的模块参数表同时包含 `restart2_cmd:string` 与 `restart2_ms:uint`。
+
+### 黑屏回归的根因
+
+早先的 6.18 黑屏镜像把第二阶段模块表误传成了精简的 `vb-rd/lib/modules/modules.load`，内核内置 initramfs 只有 62 个模块。完整启动还需要的 `qseecom_proxy`、`smcinvoke_dlkm` 等模块因此缺失或版本不匹配，keymint/keystore2 无法完成注册，`/data` 不能解锁，系统停在黑屏。
+
+当前构建改用同一 ROM 的 `vendor_dlkm_a/lib/modules/modules.load`，得到 234 个批量模块和 334 个模块的完整库。构建阶段逐项检查了 334 个模块的 20295 个版本化导入，结果 `0 differ`。本次最终镜像为 `dist/vermeer-audio/camera-sof-provider-fix-20261213-v2/boot.img`，大小 90075136 字节，SHA-256 为 `20ab661804c2d5f02cf118d0f8611bddbd74804d4dd45d383b7fd2de3ec4baae`。ramdisk 和模块树中的 `camera.ko` SHA-256 均为 `dba25a336a746575dec21d35dabeb923d2b48fea536e8def0697175fba17bc4b`。
+
+第二版同时修正了两个实现问题：模块参数改用互不为前缀的 `restart_ms` 和 `restart2_ms`，避免 `45000` 被错误写入主 provider；延迟 worker 改为按实际进程总数分配数组并扫描全部进程，不再只检查前 64 个。第一版实机冷启动时，主 provider 在 46.94 秒发生了一次独立 `SIGSEGV`，随后自动重启并显示 10 个相机，但日志中没有主动 `killing` 记录，因此该次结果不能作为修复验证。第二版用 `modules.options` 和 `modinfo` 确认四个参数均已正确打包，尚待手机重新连接后冷启动验证主动信号和外部 provider 刷新。
+
+该版本的构建、模块完整性、SOF 修补和双阶段 provider 参数检查均已通过。电脑当前看不到 ADB 或 Fastboot 设备，所以还没有完成零手工干预的冷启动取景与录像验收；手机重新连接后才能确认运行日志中的两次 `k618_restart`、自动出现的 10 个设备以及持续出帧。
+
 ## 实测范围
 
 2026-12-11，K70 的 R3 实验镜像以 `fastboot boot` 启动：系统注册了 `kalama-mtp-snd-card`，`/sys/kernel/snd_card/card_state` 为 `1`，机主确认听到了左右声道测试的两段声音。开机动画由修复前约 129 秒降至 38.745 秒；未再观察到振动 HAL 因等待声卡而阻塞 90 多秒。
