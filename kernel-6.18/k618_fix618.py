@@ -317,6 +317,16 @@ FILE_EDITS = [
      re.compile(r"(static struct iommu_device \*arm_smmu_probe_device\(struct device \*dev\)\n\{\n"
                 r"(?:\t.*\n)*?\tint i, ret;\n\n)(\tif \(using_legacy_binding\) \{)"),
      r"\1\tif (lazy_attach && !dev->driver && !dev->can_match)\n\t\treturn ERR_PTR(-ENODEV);\n\n\2"),
+    # 6.18 skips ->iotlb_sync() for an empty gather. Qualcomm records a
+    # domain-private deferred_flush but leaves the generic range empty.
+    # Report the actual unmap before the DMA allocator can recycle the IOVA.
+    ("drivers/iommu/arm/arm-smmu/arm-smmu.c",
+     re.compile(r"(\tret = ops->unmap_pages\(ops, iova, pgsize, pgcount, gather\);\n)"
+                r"\tif \(ret\)\n\t\ttrace_unmap_pages\(smmu_domain, iova, pgsize, pgcount\);"),
+     r"\1\tif (ret) {\n"
+     r"\t\tif (gather && !iommu_iotlb_gather_queued(gather))\n"
+     r"\t\t\tiommu_iotlb_gather_add_range(gather, iova, ret);\n"
+     r"\t\ttrace_unmap_pages(smmu_domain, iova, pgsize, pgcount);\n\t}"),
     ("drivers/iommu/io-pgtable-fast.c",
      re.compile(r"__iommu_alloc_pages\(\(GFP_KERNEL \| __GFP_ZERO\), 0\)"), "__k618_iommu_alloc_page(GFP_KERNEL)"),
     ("drivers/iommu/io-pgtable-fast.c",
