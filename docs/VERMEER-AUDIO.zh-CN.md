@@ -131,13 +131,19 @@ logcat -d -t 2000 -s MIALGO | grep ALGO_IE_Init
 
 录像日志中的 `IS0519`（请求 480 Hz、估算约 466 Hz）和掉帧提示也出现在保存的原厂 5.15 日志中；小米公开的 5.15 相机源码同样会拒绝 `CAM_SENSOR_START` 状态下的配置包。因此不能仅凭这两类日志修改陀螺仪频率或删除传感器状态检查。需继续核对帧同步和异常展开兼容性。
 
-### SNPE 异常恢复候选补丁（尚未部署）
+### SNPE 和 QNN 异常恢复候选补丁（尚未部署）
 
 07:57:06 复现时，在 `__cxa_throw` 入口捕获 `DlSystem::RuntimeException`，消息为 `QnnContext_free() failed: 10010`。SNPE 的 `__cxa_throw` 和 `__gxx_personality_v0` 实际绑定 VNDK v33 的 libc++，但清理路径 `0x14e2e8` 直接调用 SNPE 内置的恢复函数 `0x826a14`；其游标随后被交给系统 libc 的展开接口，造成 ABI 不匹配。该证据解释异常处理中的二次崩溃，尚未解释 QNN 最初为何释放失败。
 
 `scripts/patch-vermeer-snpe-resume.py` 仅接受 SHA-256 为 `88f8781476d7f2ad2d851162529859114e55c53ae8a7f5eb2c5c4063dac416c6` 的原库，将该恢复入口的 48 字节替换为调用系统 `_Unwind_Resume` 的跳板。脚本只生成新文件，不安装，不修改段权限，也不关闭任何相机算法。候选 SHA-256 为 `854c3aa75e9128d04798ca07f64e4b490ae332e9a45294a6d47e7a866a320647`。
 
 独立测试程序在析构清理后恢复同一个整数异常：原库在 `__unw_get_proc_info` / `_Unwind_GetLanguageSpecificData` 路径发生 SIGSEGV；候选库三次返回 `caught=73 cleanup=1`。测试没有打开相机，也没有调用 DSP。这是异常恢复入口的对照验证，不能代替真实相机模式切换、模型释放及录像测试。候选尚未加载到相机服务。
+
+[QNN 候选库生成器](../scripts/patch-vermeer-qnn-exception.py) 只接受已核对的 `libQnnHtp.so`，分别按 252 和 248 字节检查 `_Unwind_Resume` 和 `_Unwind_Resume_or_Rethrow` 的可用空间。两个生成器均以原库路径和新文件路径为参数，拒绝覆盖已有输出。内核构建不会调用这些工具。
+
+[临时验证脚本](../scripts/qnn-exception-temporary-test.sh) 默认执行 `check`，只输出两份当前库的 SHA-256。`install` 会验证原库及 `/data/local/tmp/` 中的 `libSNPE-resume-candidate.so` 和 `libQnnHtp-exception-candidate.so`，再只读挂载候选副本。`rollback` 会核对挂载记录和文件身份，遇到未知或叠加挂载时拒绝卸载。两项操作都需要在相机服务所在的挂载命名空间以 root 执行，会中断正在运行的相机。卸载失败时脚本返回错误，保留未卸载项的记录供重试。
+
+在隔离的 Linux 挂载命名空间中使用 mksh 完成了 21 项检查，包括第二次挂载失败、中断、卸载失败后重试和外部挂载替换。挂载操作使用真实文件，Android 服务控制和 SELinux 标签操作由测试程序模拟。两份候选库的联合效果尚未在手机上验证。
 
 相机服务重新启动后，进程 5172 的主线程持续阻塞于 FastRPC。读取其正在等待的调用参数确认：`handle=0`、`sc=0x20200`，加载 URI 为 `file:///libsns_direct_channel_skel.so?sns_direct_channel_skel_handle_invoke&_modver=1.0&_dom=adsp`。`/sys/kernel/debug/adsprpc/vendor.qti_5172_0` 显示 sensors PD、无 SMMU fault 且有同一未完成上下文。实际运行的是打包脚本选取的 Xiaomi 5.15 FastRPC 移植，不能用未加载的新版 `dsp-kernel` 代码推断其超时行为。此阻塞使服务无法注册设备，CameraService 因而显示 0 个摄像头；重启服务没有恢复它。诊断 uprobe 已移除，当前原库哈希未变。
 
