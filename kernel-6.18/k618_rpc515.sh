@@ -11,7 +11,8 @@ LOG=$K618/rpc515.log
 
 [ -d $F/drivers/char ] || { echo "k618_rpc515: no fuxi tree at $F -- run k618_fuxi.sh"; exit 1; }
 [ -f $S/Module.symvers ] || { echo "k618_rpc515: no soc Module.symvers -- build the soc modules"; exit 1; }
-
+# Vermeer can rebuild FastRPC while reusing an older GKI and SoC build.
+python3 -I "$KD/k618_fastrpc_dma.py" check "$K618" || exit 1
 
 TPCONF=$K618/tp-autoconf.h
 [ -f $TPCONF ] || { echo "k618_rpc515: no $TPCONF -- run k618_tp.sh first"; exit 1; }

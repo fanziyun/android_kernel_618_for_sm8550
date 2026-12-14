@@ -10,6 +10,9 @@ export PATH=$CLANG:${R:+$R/bin:}$W/prebuilts/clang-tools/linux-x86/bin:$TOOLS:$W
 # Check prebuilt modules against the exports of the resulting kernel.
 export KBUILD_GENDWARFKSYMS_STABLE=1 KBUILD_BUILD_HOST=build-host KBUILD_BUILD_USER=build-user KBUILD_BUILD_VERSION=1
 M="make -C $W/common O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 PAHOLE=$TOOLS/pahole"
+# Put Qualcomm's FastRPC LLC DMA attributes on private bits and translate them in the 6.18
+# DMA-IOMMU path. The old values collide with DMA_ATTR_MMIO and DMA_ATTR_CPU_CACHE_CLEAN.
+python3 -I "$K618_DIR/k618_fastrpc_dma.py" gki "$K618" || exit 1
 [ -n "$R" ] && M="$M RUSTC=$R/bin/rustc HOSTRUSTC=$R/bin/rustc BINDGEN=$W/prebuilts/clang-tools/linux-x86/bin/bindgen RUST_LIB_SRC=$R/lib/rustlib/src/rust/library"
 mkdir -p $O
 start=$(date +%s)

@@ -39,12 +39,15 @@ static inline int k618_hyp_assign_phys(phys_addr_t addr, u64 size, u32 *source_v
 	k618_hyp_assign_phys((a), (s), (svl), (sn), (dv), (dp), (dn))
 
 /*
- * Qualcomm's own DMA attributes, which 5.15 carried in the core dma-mapping.h and 6.x does not.
- * The driver passes this one for the buffers it wants kept in the system cache only; without the
- * attribute the mapping is simply the ordinary cached one.
+ * Qualcomm's DMA attribute bits moved out of the upstream mask in 6.18.  The old 5.15 value
+ * (1UL << 10) now means DMA_ATTR_MMIO, so use private bits translated by
+ * k618_fastrpc_dma.py instead of copying the number.
  */
 #ifndef DMA_ATTR_SYS_CACHE_ONLY
-#define DMA_ATTR_SYS_CACHE_ONLY		0
+#define DMA_ATTR_SYS_CACHE_ONLY		(1UL << 14)
+#endif
+#ifndef DMA_ATTR_SYS_CACHE_ONLY_NWA
+#define DMA_ATTR_SYS_CACHE_ONLY_NWA	(1UL << 12)
 #endif
 
 /*

@@ -87,7 +87,7 @@ logcat -d -t 2000 -s MIALGO | grep ALGO_IE_Init
 
 [适配脚本](../kernel-6.18/k618_fix618.py) 在 `arm-smmu.c` 中把实际解除映射的长度 `ret` 加入非排队的 `gather`，由内核在一次 DMA 解映射结束时统一刷新。排队路径仍按原机制处理。合入后要用上面的 `--rebuild` 重编 SoC 模块，复用先前编译的模块会漏掉修复。保留原厂人脸、防抖和动态帧率设置。
 
-用 `fastboot boot` 临时启动 `camera-iotlb-20261213`。手机加载的 `arm_smmu.ko` Build ID 为 `79d08ef6fe22b910ac28358647afa1f309c0e660`。对照版 `camera-fastrpc-llc-20261213` 已包含 SOF 和 FastRPC LLC 改动，仍可复现。两版打包模块中仅 `arm_smmu.ko` 的可执行代码不同。两次构建的内核镜像及实拍场景也有差异。
+用 `fastboot boot` 临时启动 `camera-iotlb-20261213`。手机加载的 `arm_smmu.ko` Build ID 为 `79d08ef6fe22b910ac28358647afa1f309c0e660`。对照版 `camera-fastrpc-llc-20261213` 已包含 SOF 和部分 FastRPC LLC 改动，仍可复现。两版打包模块中仅 `arm_smmu.ko` 的可执行代码不同。两次构建的内核镜像及实拍场景也有差异。
 
 在 ICP 域中，统计长度为 `0x256000` 的预览缓冲区复用同一 IOVA 并更换物理首地址的情况。旧 6.18 三轮中 726/1438 次在复用前未见 TLBI，修复版为 0/1068。修复版前两轮跟踪有覆盖，第三轮完整记录 312597 个事件，396 次换绑前均已刷新。跟踪能确定刷新顺序，不能直接读取硬件实际使用的物理页。
 
@@ -110,6 +110,14 @@ logcat -d -t 2000 -s MIALGO | grep ALGO_IE_Init
 使用 `build-vermeer-audio` 复用已重编的 SoC 模块，生成 `camera-iotlb-20261214/boot.img`。镜像 SHA-256 为 `7378784623ff2d2c0c4ab798c5d0f9f10a01ca912e6f417306bd3812e2e01d8e`。临时启动后已核对 SMMU 模块 Build ID，系统枚举 10 个摄像头。原厂拍照模式确认 20 次切镜，736 帧录屏未检出绿条，回到 1× 后稳定窗口的 73 帧均可匹配，未出现旧画面闪回。
 
 [录像帧间隔问题](VERMEER-CAMERA-FRAME-INTERVAL.zh-CN.md)单独跟踪，延后处理。
+
+### FastRPC 系统缓存属性的构建修正
+
+早期构建在编译 GKI 时修改了高通页表头文件，随后 SoC 构建恢复了源码，导致 `IOMMU_SYS_CACHE` 和 `IOMMU_SYS_CACHE_NWA` 仍为零。此前的实机测试无法验证完整的 LLC 属性传递。
+
+[构建补丁](../kernel-6.18/k618_fastrpc_dma.py) 在 GKI 编译前把 FastRPC 私有 DMA 属性位 14、12 分别转换为 IOMMU 位 6、7。在 SoC 源码恢复后、编译 `qcom_iommu_util.ko` 前，补丁再设置高通页表使用的标志。首次应用时请用 `build-vermeer-audio --rebuild`。增量构建会检查两处源码和对应编译产物的时间戳，发现缺失或过期时提示重编。
+
+完整构建生成 `camera-llc-review-20261214/boot.img`，SHA-256 为 `4a394a37eeb9d91be86ab26b678bfcaac87ee987f7ce654c23d93c9fa4e5b128`。334 个模块的 20294 个版本化导入全部匹配，镜像内外两份内存盘一致。反汇编确认通用 DMA-IOMMU 路径转换了这两个属性，高通页表代码也读取了对应的位。该镜像尚未实机验证。
 
 ### 相机服务崩溃的证据边界
 
