@@ -141,13 +141,13 @@ logcat -d -t 2000 -s MIALGO | grep ALGO_IE_Init
 
 相机服务重新启动后，进程 5172 的主线程持续阻塞于 FastRPC。读取其正在等待的调用参数确认：`handle=0`、`sc=0x20200`，加载 URI 为 `file:///libsns_direct_channel_skel.so?sns_direct_channel_skel_handle_invoke&_modver=1.0&_dom=adsp`。`/sys/kernel/debug/adsprpc/vendor.qti_5172_0` 显示 sensors PD、无 SMMU fault 且有同一未完成上下文。实际运行的是打包脚本选取的 Xiaomi 5.15 FastRPC 移植，不能用未加载的新版 `dsp-kernel` 代码推断其超时行为。此阻塞使服务无法注册设备，CameraService 因而显示 0 个摄像头；重启服务没有恢复它。诊断 uprobe 已移除，当前原库哈希未变。
 
-### 6.18 取景卡顿、帧跳变与画面冻结的 SOF 请求回归
+### ISP 异常帧处理中的 SOF 请求号
 
-5.15 与其可读反编译伪码在正常请求完成时都保留了实际请求号。原厂 `camera.ko` 的 SHA-256 为 `3713d4ae6276a9a2c4a74b65556013ca7b9717b1e3c94d37a62605010dbe177c`，伪码 `camera.pdg.c` 的 SHA-256 为 `27eec07b56155c144f43246ce98f4942f4d77c1cf28717dad1a38e5b341651ff`。伪码约第 244086 行从 active request 选出非 bubble 请求，约第 244100 行把选出的 `uVar9` 作为 SOF 请求号传入。公开 5.15 C 参考 `__cam_isp_ctx_epoch_in_applied()` 也在约第 2990 行调用 `__cam_isp_ctx_send_sof_timestamp(ctx_isp, request_id, sof_event_status)`。只有没有可用请求的空闲帧才明确传 `0`。
+5.15 的 `__cam_isp_ctx_epoch_in_applied()` 在处理异常帧（bubble）时，会从活跃请求中选出尚未上报且未设置 `bubble_report` 的请求，将它的 `request_id` 传给 `__cam_isp_ctx_send_sof_timestamp()`。没有符合条件的请求时，`request_id` 保持初始值 `0`。原厂 `camera.ko` 的 SHA-256 为 `3713d4ae6276a9a2c4a74b65556013ca7b9717b1e3c94d37a62605010dbe177c`，伪码 `camera.pdg.c` 的 SHA-256 为 `27eec07b56155c144f43246ce98f4942f4d77c1cf28717dad1a38e5b341651ff`。伪码约第 244086 行选择请求，约第 244100 行把选出的 `uVar9` 作为 SOF 请求号传入。
 
-6.18 的同一正常完成路径曾把 `request_id` 写成常量 `0`。这样 SOF 时间戳与已完成请求失去关联；后续实时请求继续等待，表现就是取景周期性卡顿、前后帧跳变、撕裂和画面冻结，录像时同一同步链也会抽动。修复由 [k618_tp_fix.py](../kernel-6.18/k618_tp_fix.py) 在构建时精确替换这一处完成路径，继续把实际 `request_id` 交给 SOF。没有关闭人脸、对焦、EIS 或 OIS。另一处没有日志触发证据支撑的 AUP/RUP 推测修改已经撤回，当前补丁只保留两版源码共同证明的这一项行为。
+6.18 移植来源在选出请求并更新 `reported_req_id` 后，仍把常量 `0` 传给 SOF。[k618_tp_fix.py](../kernel-6.18/k618_tp_fix.py) 在构建时将这一处参数改回 `request_id`，与 5.15 保持一致。已有这项修改的对照镜像仍能复现花屏和旧画面闪回。现有证据也无法把常规录像的帧间隔异常归因于这个分支。
 
-新的临时验证镜像位于 `dist/vermeer-audio/camera-sof-fix-20261213-v2/boot.img`，SHA-256 为 `aa65426f32a02b7b0abfc731f600c85adefe1015a87a2ae2fc5f8f0edb0fbbde`，大小 89542656 字节。构建时 5 组 Techpack 全部成功，332 个模块的 20046 个版本化导入均有一致提供者；内核导出表和 CRC 与基线相同，共 18276 项。镜像内 `camera.ko` 的 SHA-256 为 `a9fc1bc576983d9231e371da04db434078f6f56c6423388c2c5126852d3ee15b`，与打包 stage 文件逐字节一致。反汇编确认 `__cam_isp_ctx_epoch_in_applied` 的正常完成分支把选出的请求号放入 `x1` 后调用 `__cam_isp_ctx_send_sof_timestamp`，无请求的空闲分支仍传零。
+12 月 13 日的临时验证镜像位于 `dist/vermeer-audio/camera-sof-fix-20261213-v2/boot.img`，SHA-256 为 `aa65426f32a02b7b0abfc731f600c85adefe1015a87a2ae2fc5f8f0edb0fbbde`，大小 89542656 字节。构建时 5 组 Techpack 全部成功，332 个模块的 20046 个版本化导入均有一致提供者。内核导出表和 CRC 与基线相同，共 18276 项。镜像内 `camera.ko` 的 SHA-256 为 `a9fc1bc576983d9231e371da04db434078f6f56c6423388c2c5126852d3ee15b`，与打包 stage 文件逐字节一致。反汇编确认 `__cam_isp_ctx_epoch_in_applied` 的 bubble 分支把选出的请求号放入 `x1` 后调用 `__cam_isp_ctx_send_sof_timestamp`。
 
 该镜像已通过构建与镜像完整性检查，尚未完成 6.18 实机取景和录像验收。电脑当前看不到 ADB、Fastboot 或对应 USB 设备，手机恢复连接后仍需保持人脸、对焦和防抖开启，连续检查照片取景、镜头及模式切换、1080P 30/60 帧录像、`Skip Frame`、SOF 请求和 CameraService 摄像头数量。
 

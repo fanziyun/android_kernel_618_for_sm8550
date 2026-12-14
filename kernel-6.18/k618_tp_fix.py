@@ -4496,6 +4496,15 @@ EDITS += [
 EDITS += [
 
 
+    # Match 5.15's epoch_in_applied bubble path: report the selected request
+    # at SOF. request_id stays zero when there is no eligible request.
+    ("camera-kernel/drivers/cam_isp/cam_isp_context.c",
+     "\t__cam_isp_ctx_send_sof_timestamp(ctx_isp, 0,\n"
+     "\t\tsof_event_status);",
+     "\t__cam_isp_ctx_send_sof_timestamp(ctx_isp, request_id,\n"
+     "\t\tsof_event_status);"),
+
+
     ("camera-kernel/drivers/cam_isp/cam_isp_context.h",
      "\tatomic_t                              unserved_rup;\n",
      "\tatomic_t                              unserved_rup;\n"
