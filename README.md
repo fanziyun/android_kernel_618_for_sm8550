@@ -58,3 +58,9 @@ bash scripts/run-limited.sh verify
 | **Downloaded dependencies** | Sources, toolchains and firmware inside the Linux `BUILD_ROOT`; `assets/*.tar.zst` / `*.deb` are optional caches excluded from Git |
 | **Intermediate files and logs** | Compilation/staging directories inside `BUILD_ROOT`, plus `logs/`; excluded from Git |
 | **Final outputs** | `dist/release/`: boot image, installers, tuning module, reports and checksums; publish as Release assets when needed |
+
+## License
+
+Project-authored code, build scripts, patches and documentation are licensed under **GNU GPL v2 only (`GPL-2.0-only`)**, unless a file states otherwise; see [LICENSE](LICENSE). You may use, modify and redistribute them under its terms. Distributing covered binaries requires providing the corresponding source as specified by the license.
+
+Third-party code retains its original copyright notices, licenses and exceptions. Firmware and vendor binary modules remain subject to their original terms; this license grants no additional redistribution rights for them. See [sources and dependencies](docs/PROVENANCE.en.md) for their origins.
