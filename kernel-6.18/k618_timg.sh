@@ -26,7 +26,14 @@ PO="$PO deny_panic_ms=0 deny_wait_ms=0"
 [ -n "${SUSPEND_VETO:-}" ] && PO="$PO suspend_veto=1"
 
 
-[ "${WALT_COMPAT:-1}" = 1 ] && PO="$PO walt_compat=1"
+if [ -n "${VERMEER_WALT_MODULE:-}" ]; then
+	# WALT owns both migration sysctls and the exclusive placement hooks.
+	PO="$PO walt_compat=0"
+	PLACE=0
+	case " ${MADRID:-} " in *" sched-walt "*|*" sched_walt "*) echo 'Duplicate sched_walt provider in MADRID' >&2; exit 1;; esac
+elif [ "${WALT_COMPAT:-1}" = 1 ]; then
+	PO="$PO walt_compat=1"
+fi
 # NV_VOLS=modemst1,modemst2,fsc,fsg: the modem's own file system, writable by rmt_storage only
 # (NV_COMM to name another program). Off by default; set it only after those partitions are backed up.
 [ -n "${NV_VOLS:-}" ] && PO="$PO nv_vols=$NV_VOLS${NV_COMM:+ nv_comm=$NV_COMM}"
@@ -250,7 +257,11 @@ fi
 # batch after MADRID's modules (cameramsger's newidle hook is the other one of its two slots) and after
 # cpufreq is up (the energy model it replaces has to exist; it retries for 120 s otherwise). It
 # includes kernel/sched/sched.h, so it is built with the Image's own tree every time (EXTRA does).
-if [ -n "$BA" ] && [ "${PLACE:-1}" != 0 ]; then
+if [ -n "${VERMEER_WALT_MODULE:-}" ]; then
+	[ -n "$BA" ] || { echo 'Vermeer WALT requires STAGE2 and BATCH' >&2; exit 1; }
+	XM="$XM $VERMEER_WALT_MODULE"
+	BO="$BO sched-walt"
+elif [ -n "$BA" ] && [ "${PLACE:-1}" != 0 ]; then
 	EX="$EX $D/k618_place.c"; BO="$BO k618_place"
 	echo "place: k618_place into the batch"
 fi

@@ -27,6 +27,8 @@ dist="$PROJECT_ROOT/dist/vermeer-audio"
 if [ -n "${VERMEER_TAG:-}" ]; then
   [[ "$VERMEER_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo 'Invalid VERMEER_TAG.' >&2; exit 2; }
   dist="$dist/$VERMEER_TAG"
+elif [ "${VERMEER_WALT:-0}" = 1 ]; then
+  dist="$dist/walt"
 fi
 
 STOCK=$(realpath -e -- "$1")
@@ -47,6 +49,10 @@ jobs=${JOBS:-4}
 
 # Keep the K70 stage and the kernel that embeds it outside the default build's directories.
 export BOOT_OUT="$K618/boot-test-vermeer" IR_OUT="$K618/out-gki-ir-vermeer" TAG=''
+if [ "${VERMEER_WALT:-0}" = 1 ]; then
+  BOOT_OUT="$K618/boot-test-vermeer-walt"
+  IR_OUT="$K618/out-gki-ir-vermeer-walt"
+fi
 exec {build_lock}>"$K618/.vermeer-audio.lock"
 flock "$build_lock"
 
@@ -116,6 +122,14 @@ patch -d "$board" -p1 --batch --forward < "$PROJECT_ROOT/patches/vermeer-kalama-
 export PATH="$CLANG:$R/bin:$W/prebuilts/clang-tools/linux-x86/bin:$TOOLS:$W/prebuilts/build-tools/linux-x86/bin:/usr/sbin:/usr/bin:/bin"
 export KBUILD_BUILD_HOST=build-host KBUILD_BUILD_USER=build-user KBUILD_BUILD_VERSION=1
 make_cmd=(make -C "$W/common" O="$O" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$jobs")
+if [ "${VERMEER_WALT:-0}" = 1 ]; then
+  mkdir "$scratch/walt"
+  (cd "$port/vermeer-walt" && tar --exclude='*.mod.c' -cf - Kbuild *.c *.h include) |
+    tar -C "$scratch/walt" -xf -
+  "${make_cmd[@]}" M="$scratch/walt" "KBUILD_EXTRA_SYMBOLS=$S/Module.symvers" modules \
+    > "$scratch/walt.log" 2>&1 || { tail -40 "$scratch/walt.log" >&2; exit 1; }
+  export VERMEER_WALT_MODULE="$scratch/walt/sched-walt.ko"
+fi
 "${make_cmd[@]}" M="$aw" modules KCFLAGS=-Wno-error "KBUILD_EXTRA_SYMBOLS=$S/Module.symvers" \
   > "$scratch/aw882xx.log" 2>&1 || { tail -30 "$scratch/aw882xx.log" >&2; exit 1; }
 
@@ -166,5 +180,10 @@ export VERMEER_AUDIO_DIR="$scratch/modules" LOG_PART="${LOG_PART-}" BATCH=1 IR=1
 bash "$port/k618_timg.sh" "$init_boot"
 mkdir -p "$dist"
 install -m 0644 "$BOOT_OUT/boot-618.img" "$dist/boot.img"
+if [ "${VERMEER_WALT:-0}" = 1 ]; then
+  install -m 0644 "$BOOT_OUT/stage/rd/lib/modules/sched-walt.ko" "$dist/sched-walt.ko"
+else
+  rm -f -- "$dist/sched-walt.ko"
+fi
 (cd "$dist" && sha256sum boot.img > boot.sha256)
 echo "$dist/boot.img"
