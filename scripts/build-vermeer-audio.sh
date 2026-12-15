@@ -122,6 +122,12 @@ patch -d "$board" -p1 --batch --forward < "$PROJECT_ROOT/patches/vermeer-kalama-
 export PATH="$CLANG:$R/bin:$W/prebuilts/clang-tools/linux-x86/bin:$TOOLS:$W/prebuilts/build-tools/linux-x86/bin:/usr/sbin:/usr/bin:/bin"
 export KBUILD_BUILD_HOST=build-host KBUILD_BUILD_USER=build-user KBUILD_BUILD_VERSION=1
 make_cmd=(make -C "$W/common" O="$O" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$jobs")
+mkdir "$scratch/minet"
+cp "$PROJECT_ROOT/module/minet618/"{Makefile,minet618.c} "$scratch/minet/"
+"${make_cmd[@]}" M="$scratch/minet" modules \
+  > "$scratch/minet.log" 2>&1 || { tail -40 "$scratch/minet.log" >&2; exit 1; }
+export VERMEER_MINET_MODULE="$scratch/minet/minet618.ko"
+
 if [ "${VERMEER_WALT:-0}" = 1 ]; then
   mkdir "$scratch/walt"
   (cd "$port/vermeer-walt" && tar --exclude='*.mod.c' -cf - Kbuild *.c *.h include) |
@@ -180,6 +186,7 @@ export VERMEER_AUDIO_DIR="$scratch/modules" LOG_PART="${LOG_PART-}" BATCH=1 IR=1
 bash "$port/k618_timg.sh" "$init_boot"
 mkdir -p "$dist"
 install -m 0644 "$BOOT_OUT/boot-618.img" "$dist/boot.img"
+install -m 0644 "$BOOT_OUT/stage/rd/lib/modules/minet618.ko" "$dist/minet618.ko"
 if [ "${VERMEER_WALT:-0}" = 1 ]; then
   install -m 0644 "$BOOT_OUT/stage/rd/lib/modules/sched-walt.ko" "$dist/sched-walt.ko"
 else

@@ -347,6 +347,15 @@ if [ -n "$BA" ] && [ "${DEVICES:-1}" != 0 ]; then
 fi
 
 
+if [ -n "${VERMEER_MINET_MODULE:-}" ]; then
+	[ -n "$BA" ] && [ -s "$VERMEER_MINET_MODULE" ] || { echo 'Missing Vermeer Minet module or batch' >&2; exit 1; }
+	# Replace the stock 5.15 provider of minet_genl in the vendor load list.
+	awk '!/(^|\/)minet[.]ko[[:space:]]*$/' "$S2" > "$BOOT_OUT/stage2-minet.load"
+	S2=$BOOT_OUT/stage2-minet.load
+	XM="$XM $VERMEER_MINET_MODULE"
+	BO="$BO minet618"
+fi
+
 # Keep the tested K70 audio order at the end of the existing batch, after k618_adsp.
 # Stock vendor_dlkm can name the same modules in a different order.
 if [ -n "${VERMEER_AUDIO_DIR:-}" ]; then
