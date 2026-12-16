@@ -36,6 +36,11 @@ STAGE2=$(realpath -e -- "$2")
 GOODIX_FW_DIR=$(realpath -e -- "$3")
 init_boot=$(realpath -e -- "$4")
 export STOCK STAGE2 GOODIX_FW_DIR
+if [ "$STAGE2" -ef "$STOCK/modules.load" ] ||
+   [ "$(dirname -- "$STAGE2")" = "$STOCK" ]; then
+  echo 'The second argument must be vendor_dlkm/lib/modules/modules.load, not vendor_boot modules.load.' >&2
+  exit 2
+fi
 case "$STOCK$STAGE2$GOODIX_FW_DIR$init_boot" in *[[:space:]]*) echo 'Input paths must not contain whitespace.' >&2; exit 2;; esac
 [ -s "$STOCK/modules.load" ] && [ -f "$STOCK/modules.blocklist" ] && [ -s "$STAGE2" ] && [ -s "$init_boot" ] &&
   [ -s "$GOODIX_FW_DIR/aw882xx_acf.bin" ] || { echo 'Missing vermeer load lists or AW882xx firmware.' >&2; exit 2; }
