@@ -133,6 +133,14 @@ cp "$PROJECT_ROOT/module/minet618/"{Makefile,minet618.c} "$scratch/minet/"
   > "$scratch/minet.log" 2>&1 || { tail -40 "$scratch/minet.log" >&2; exit 1; }
 export VERMEER_MINET_MODULE="$scratch/minet/minet618.ko"
 
+if [ "${VERMEER_MILLET:-1}" = 1 ]; then
+  mkdir "$scratch/millet"
+  cp "$PROJECT_ROOT/module/millet/"{Makefile,binder.c,core.c,events.c,millet.h} "$scratch/millet/"
+  "${make_cmd[@]}" M="$scratch/millet" modules \
+    > "$scratch/millet.log" 2>&1 || { tail -40 "$scratch/millet.log" >&2; exit 1; }
+  export VERMEER_MILLET_MODULE="$scratch/millet/millet_core.ko"
+fi
+
 if [ "${VERMEER_WALT:-0}" = 1 ]; then
   mkdir "$scratch/walt"
   (cd "$port/vermeer-walt" && tar --exclude='*.mod.c' -cf - Kbuild *.c *.h include) |
@@ -192,6 +200,11 @@ bash "$port/k618_timg.sh" "$init_boot"
 mkdir -p "$dist"
 install -m 0644 "$BOOT_OUT/boot-618.img" "$dist/boot.img"
 install -m 0644 "$BOOT_OUT/stage/rd/lib/modules/minet618.ko" "$dist/minet618.ko"
+if [ -n "${VERMEER_MILLET_MODULE:-}" ]; then
+  install -m 0644 "$BOOT_OUT/stage/rd/lib/modules/millet_core.ko" "$dist/millet_core.ko"
+else
+  rm -f -- "$dist/millet_core.ko"
+fi
 if [ "${VERMEER_WALT:-0}" = 1 ]; then
   install -m 0644 "$BOOT_OUT/stage/rd/lib/modules/sched-walt.ko" "$dist/sched-walt.ko"
 else

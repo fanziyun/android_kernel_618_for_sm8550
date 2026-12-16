@@ -10,6 +10,7 @@ build_env=(BUILD_ROOT="$BUILD_ROOT" JOBS="${JOBS:-4}" WITH_KSU="$WITH_KSU" WITH_
 if [ "$action" = build-vermeer-audio ]; then
   build_env+=(VERMEER_TAG="${VERMEER_TAG:-}" VERMEER_SMOKE="${VERMEER_SMOKE:-0}"
               VERMEER_WALT="${VERMEER_WALT:-0}"
+              VERMEER_MILLET="${VERMEER_MILLET:-1}"
               VERMEER_BERLIN="${VERMEER_BERLIN:-0}" VERMEER_SOURCE_TOUCH="${VERMEER_SOURCE_TOUCH:-}"
               VERMEER_TOUCH_ARCHIVE="${VERMEER_TOUCH_ARCHIVE:-}"
               CONT_SPLASH="${CONT_SPLASH:-}" BL_LEVEL="${BL_LEVEL:-}" LOG_PART="${LOG_PART-}")

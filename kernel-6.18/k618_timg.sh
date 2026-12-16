@@ -356,6 +356,12 @@ if [ -n "${VERMEER_MINET_MODULE:-}" ]; then
 	BO="$BO minet618"
 fi
 
+if [ -n "${VERMEER_MILLET_MODULE:-}" ]; then
+	[ -n "$BA" ] && [ -s "$VERMEER_MILLET_MODULE" ] || { echo 'Missing Vermeer Millet module or batch' >&2; exit 1; }
+	XM="$XM $VERMEER_MILLET_MODULE"
+	BO="$BO millet_core"
+fi
+
 # Keep the tested K70 audio order at the end of the existing batch, after k618_adsp.
 # Stock vendor_dlkm can name the same modules in a different order.
 if [ -n "${VERMEER_AUDIO_DIR:-}" ]; then
