@@ -15,27 +15,40 @@ static void binder_preset(void *unused, struct hlist_head *head, struct mutex *l
 	smp_store_release(&processes, head);
 }
 
-/* 5.15 need_reply corresponds to an incoming synchronous request in 6.18. */
-static bool needs_reply(struct binder_transaction *t, struct binder_thread *thread)
-{
-	bool pending;
-
-	if (!t || t->is_async || t->is_reply)
-		return false;
-	spin_lock(&t->lock);
-	pending = t->to_thread == thread;
-	spin_unlock(&t->lock);
-	return pending;
-}
-
-static bool pending_work(struct list_head *todo, struct binder_thread *thread)
+/* Queue ownership identifies the receiver before binder_thread_read sets to_thread. */
+static bool pending_work(struct list_head *todo)
 {
 	struct binder_work *work;
 
 	list_for_each_entry(work, todo, entry) {
-		if (work->type == BINDER_WORK_TRANSACTION &&
-		    needs_reply(container_of(work, struct binder_transaction, work), thread))
+		struct binder_transaction *t;
+
+		if (work->type != BINDER_WORK_TRANSACTION)
+			continue;
+		t = container_of(work, struct binder_transaction, work);
+		if (!t->is_async && !t->is_reply)
 			return true;
+	}
+	return false;
+}
+
+/* proc->inner_lock pins this thread's stack, including nested calls. */
+static bool pending_reply(struct binder_thread *thread)
+{
+	struct binder_transaction *t = thread->transaction_stack;
+
+	while (t) {
+		struct binder_transaction *parent;
+		bool incoming;
+
+		spin_lock(&t->lock);
+		incoming = t->to_thread == thread;
+		parent = t->from == thread ? t->from_parent : NULL;
+		spin_unlock(&t->lock);
+		/* Only synchronous requests are pushed onto the stack. */
+		if (incoming)
+			return true;
+		t = parent;
 	}
 	return false;
 }
@@ -47,11 +60,10 @@ static bool binder_busy(struct binder_proc *proc, u32 *busy_tid)
 	bool busy;
 
 	spin_lock(&proc->inner_lock);
-	busy = pending_work(&proc->todo, NULL);
+	busy = pending_work(&proc->todo);
 	for (node = rb_first(&proc->threads); node && !busy; node = rb_next(node)) {
 		thread = rb_entry(node, struct binder_thread, rb_node);
-		busy = pending_work(&thread->todo, thread) ||
-		       needs_reply(thread->transaction_stack, thread);
+		busy = pending_work(&thread->todo) || pending_reply(thread);
 		if (busy)
 			*busy_tid = thread->pid;
 	}
