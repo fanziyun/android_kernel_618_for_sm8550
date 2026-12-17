@@ -13,17 +13,30 @@ struct dsi_panel;
 
 bool k618_mi_disp_is_n11(const struct dsi_panel *panel);
 
-/* create the char device + class + sysfs once; safe to call more than once */
+/* create the char device + class once; safe to call more than once */
 int  k618_mi_disp_init(void);
 void k618_mi_disp_exit(void);
 
-/* bind a DSI display (and create its disp-DSI-<n> sysfs device) when its panel is up */
+/* bind a DSI display after its panel DT is parsed and create its disp-DSI-<n> sysfs device */
 void k618_mi_disp_attach(struct dsi_display *display);
 
 /* panel enable: fire the POWER event, the reads stock does once the panel is on, panel-on dimming */
 void k618_mi_disp_panel_on(struct dsi_panel *panel);
 
-/* the panel's backlight path passes the 51h level through as a 51_brightness event */
+/* event only, called at dsi_panel_update_backlight()'s event label */
+void k618_mi_disp_bl_event(struct dsi_panel *panel, u32 bl_lvl);
+/* update last_bl_level without the event path, called by dsi_panel_set_backlight() */
+void k618_mi_disp_bl_last(struct dsi_panel *panel, u32 bl_lvl);
+/* the outer N11 3901..4095 state machine in dsi_panel_set_backlight() */
+void k618_mi_disp_peak_state(struct dsi_panel *panel, u32 bl_lvl);
+/* dsi_panel_update_backlight(), before the DCS 51h write */
+void k618_mi_disp_update_backlight_pre(struct dsi_panel *panel, u32 bl_lvl);
+/* dsi_panel_enable(), immediately after DSI_CMD_SET_ON, before checking rc */
+void k618_mi_disp_enable_after_on(struct dsi_panel *panel, int *rc);
+/* dsi_panel_disable(), before the ESD check and before DSI_CMD_SET_OFF respectively */
+void k618_mi_disp_panel_disable_pre(struct dsi_panel *panel);
+void k618_mi_disp_panel_disable_off(struct dsi_panel *panel);
+/* legacy wrapper retained for older builds; it now only emits the event */
 void k618_mi_disp_bl(struct dsi_panel *panel, u32 bl_lvl);
 
 /* generic event injection (disp_id, event type, payload length, payload as a u64) */

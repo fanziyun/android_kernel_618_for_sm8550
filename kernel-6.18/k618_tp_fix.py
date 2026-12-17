@@ -6307,18 +6307,9 @@ EDITS += [
      "\t\t\t panel->bl_config.bl_max_level, k618_rc);\n\t}\n",
      "\t\t\t panel->bl_config.bl_max_level, k618_rc);\n\t}\n"
      "\tk618_mi_disp_panel_on(panel);\t/* k618: Xiaomi's display extension */\n"),
-    ("display-drivers/msm/dsi/dsi_panel.c",
-     "\tcase DSI_BACKLIGHT_DCS:\n"
-     "\t\trc = dsi_panel_update_backlight(panel, bl_lvl);\n"
-     "\t\tbreak;\n",
-     "\tcase DSI_BACKLIGHT_DCS:\n"
-     "\t\trc = dsi_panel_update_backlight(panel, bl_lvl);\n"
-     "\t\tk618_mi_disp_bl(panel, bl_lvl);\n"
-     "\t\tbreak;\n"),
-
-    # 4. dsi_display.c: include the hooks; start the mi_disp char device/class/sysfs early in the
-    #    DSI display probe (idempotent), so the composer's open of /dev/mi_display/disp_feature and
-    #    its read of .../disp-DSI-0/panel_info succeed before any HAL connects.
+    # 4. dsi_display.c: include the hooks; start the mi_disp char device/class early in the
+    #    DSI display probe (idempotent).  Expose disp-DSI-0 only after its panel DT has been parsed,
+    #    so SDM reads the real mi,max-brightness-clone (0x3fff) and not the unbound fallback.
     ("display-drivers/msm/dsi/dsi_display.c",
      "#include <linux/list.h>\n",
      "#include <linux/list.h>\n#include \"mi_disp_k618.h\"\n"),
@@ -6326,6 +6317,18 @@ EDITS += [
      "\tdisplay = devm_kzalloc(&pdev->dev, sizeof(*display), GFP_KERNEL);\n",
      "\tk618_mi_disp_init();\n\n"
      "\tdisplay = devm_kzalloc(&pdev->dev, sizeof(*display), GFP_KERNEL);\n"),
+    ("display-drivers/msm/dsi/dsi_display.c",
+     "\trc = _dsi_display_dev_init(display);\n"
+     "\tif (rc) {\n"
+     "\t\tDSI_ERR(\"device init failed, rc=%d\\n\", rc);\n"
+     "\t\tgoto end;\n"
+     "\t}\n\n",
+     "\trc = _dsi_display_dev_init(display);\n"
+     "\tif (rc) {\n"
+     "\t\tDSI_ERR(\"device init failed, rc=%d\\n\", rc);\n"
+     "\t\tgoto end;\n"
+     "\t}\n\n"
+     "\tk618_mi_disp_attach(display);\t/* k618: panel DT is parsed; expose the real clone max */\n\n"),
 
     # 5. Kbuild: link the port into msm_drm -- after the last list, because
     #    msm_drm-$(CONFIG_HDCP_QSEECOM) further up ASSIGNS (:=) msm_drm-y.
@@ -7370,12 +7373,13 @@ EDITS += [
      '\tDSI_DEBUG("backlight type:%d lvl:%d\\n", bl->type, bl_lvl);\n'
      '\tswitch (bl->type) {\n',
      '\tDSI_DEBUG("backlight type:%d lvl:%d\\n", bl->type, bl_lvl);\n'
-     "\t/* k618: the 13 Pro's 1920 Hz PWM switch and the dead zone around it go before the\n"
-     '\t * 51h write (stock dsi_panel_update_backlight); no 51h while qsync is on */\n'
+     "\t/* k618: stock is_backlight_set_skip() runs before the N11 outer peak state machine */\n"
      '\tif (bl->type == DSI_BACKLIGHT_DCS && !k618_mi_disp_bl_pre(panel, &bl_lvl)) {\n'
-     '\t\tk618_mi_disp_bl(panel, bl_lvl);\n'
+     '\t\tk618_mi_disp_bl_last(panel, bl_lvl);\n'
      '\t\treturn 0;\n'
      '\t}\n'
+     '\tif (bl->type == DSI_BACKLIGHT_DCS)\n'
+     '\t\tk618_mi_disp_peak_state(panel, bl_lvl);\n'
      '\tswitch (bl->type) {\n'),
     ('display-drivers/msm/dsi/dsi_panel.c',
      '#else /* CONFIG_PXLW_IRIS */\n'
@@ -7670,6 +7674,126 @@ SWEEPS = [
     ("eva-kernel-515", "gh_rm_get_vmid(", "ghd_rm_get_vmid("),
 ]
 
+# N11 peak-HDR parity with the 5.15 OEM display module.  The hooks are placed at the same
+# points as the original dsi_panel.c; the function bodies live in k618_mi_disp.c.
+_old_k618_set_backlight_block = (
+    '\tDSI_DEBUG("backlight type:%d lvl:%d\\n", bl->type, bl_lvl);\n'
+    "\t/* k618: the 13 Pro's 1920 Hz PWM switch and the dead zone around it go before the\n"
+    '\t * 51h write (stock dsi_panel_update_backlight); no 51h while qsync is on */\n'
+    '\tif (bl->type == DSI_BACKLIGHT_DCS && !k618_mi_disp_bl_pre(panel, &bl_lvl)) {\n'
+    '\t\tk618_mi_disp_bl(panel, bl_lvl);\n'
+    '\t\treturn 0;\n'
+    '\t}\n'
+    '\tswitch (bl->type) {\n'
+)
+_new_k618_set_backlight_block = (
+    '\tDSI_DEBUG("backlight type:%d lvl:%d\\n", bl->type, bl_lvl);\n'
+    "\t/* k618: stock is_backlight_set_skip() runs before the N11 outer peak state machine */\n"
+    '\tif (bl->type == DSI_BACKLIGHT_DCS && !k618_mi_disp_bl_pre(panel, &bl_lvl)) {\n'
+    '\t\tk618_mi_disp_bl_last(panel, bl_lvl);\n'
+    '\t\treturn 0;\n'
+    '\t}\n'
+    '\tif (bl->type == DSI_BACKLIGHT_DCS)\n'
+    '\t\tk618_mi_disp_peak_state(panel, bl_lvl);\n'
+    '\tswitch (bl->type) {\n'
+)
+
+CACHED_N11_PEAK_EDITS = [
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     _old_k618_set_backlight_block, _new_k618_set_backlight_block),
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     '\tcase DSI_BACKLIGHT_DCS:\n'
+     '\t\trc = dsi_panel_update_backlight(panel, bl_lvl);\n'
+     '\t\tk618_mi_disp_bl(panel, bl_lvl);\n'
+     '\t\tbreak;\n',
+     '\tcase DSI_BACKLIGHT_DCS:\n'
+     '\t\trc = dsi_panel_update_backlight(panel, bl_lvl);\n'
+     '\t\tbreak;\n'),
+]
+
+EDITS += [
+    # dsi_panel_update_backlight() is non-static for the N11 peak-HDR hooks.
+    ("display-drivers/msm/dsi/dsi_panel.h",
+     "void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);\n\n"
+     "#ifdef OPLUS_FEATURE_DISPLAY\n",
+     "void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);\n\n"
+     "int dsi_panel_update_backlight(struct dsi_panel *panel, u32 bl_lvl);\n\n"
+     "#ifdef OPLUS_FEATURE_DISPLAY\n"),
+    # dsi_panel_update_backlight(): non-static for features 22/23/27 and disable; keep the
+    # pre-inversion level for the 51_brightness event, then add the N11 ordering hook.
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     "static int dsi_panel_update_backlight(struct dsi_panel *panel,\n"
+     "\tu32 bl_lvl)\n"
+     "{\n"
+     "\tint rc = 0;\n",
+     "int dsi_panel_update_backlight(struct dsi_panel *panel,\n"
+     "\tu32 bl_lvl)\n"
+     "{\n"
+     "\tint rc = 0;\n"
+     "\tu32 k618_event_bl = bl_lvl;\n"),
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     "\tif (unlikely(panel->bl_config.lp_mode)) {\n"
+     "\t\tmode_flags = dsi->mode_flags;\n"
+     "\t\tdsi->mode_flags |= MIPI_DSI_MODE_LPM;\n"
+     "\t}\n\n"
+     "#ifdef OPLUS_FEATURE_DISPLAY\n",
+     "\tif (unlikely(panel->bl_config.lp_mode)) {\n"
+     "\t\tmode_flags = dsi->mode_flags;\n"
+     "\t\tdsi->mode_flags |= MIPI_DSI_MODE_LPM;\n"
+     "\t}\n\n"
+     "\tk618_mi_disp_update_backlight_pre(panel, bl_lvl);\n\n"
+     "#ifdef OPLUS_FEATURE_DISPLAY\n"),
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     "\tif (unlikely(panel->bl_config.lp_mode))\n"
+     "\t\tdsi->mode_flags = mode_flags;\n\n"
+     "\treturn rc;\n"
+     "}\n",
+     "\tif (unlikely(panel->bl_config.lp_mode))\n"
+     "\t\tdsi->mode_flags = mode_flags;\n\n"
+     "\tk618_mi_disp_bl_event(panel, k618_event_bl);\n"
+     "\treturn rc;\n"
+     "}\n"),
+    # dsi_panel_set_backlight(): stock calls update_last_bl_level after every non-skipped
+    # switch arm; the DCS event now comes from update_backlight itself.
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     "\tdefault:\n"
+     "\t\tDSI_ERR(\"Backlight type(%d) not supported\\n\", bl->type);\n"
+     "\t\trc = -ENOTSUPP;\n"
+     "\t}\n\n"
+     "\treturn rc;\n"
+     "}\n",
+     "\tdefault:\n"
+     "\t\tDSI_ERR(\"Backlight type(%d) not supported\\n\", bl->type);\n"
+     "\t\trc = -ENOTSUPP;\n"
+     "\t}\n\n"
+     "\tk618_mi_disp_bl_last(panel, bl_lvl);\n"
+     "\treturn rc;\n"
+     "}\n"),
+    # dsi_panel_enable(): between SET_ON and the rc check, as in stock.
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     "\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_ON, false);\n"
+     "\tif (rc) {\n",
+     "\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_ON, false);\n"
+     "\tk618_mi_disp_enable_after_on(panel, &rc);\n"
+     "\tif (rc) {\n"),
+    # dsi_panel_disable(): peak-HDR flat-off before the ESD check, and update_backlight(0)
+    # before SET_OFF in the non-ESD path.
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     "\tmutex_lock(&panel->panel_lock);\n\n"
+     "\t/* Avoid sending panel off commands when ESD recovery is underway */\n",
+     "\tmutex_lock(&panel->panel_lock);\n\n"
+     "\tk618_mi_disp_panel_disable_pre(panel);\n\n"
+     "\t/* Avoid sending panel off commands when ESD recovery is underway */\n"),
+    ("display-drivers/msm/dsi/dsi_panel.c",
+     "\t\t\tdsi_pwr_panel_regulator_mode_set(&panel->power_info,\n"
+     "\t\t\t\t\"ibb\", REGULATOR_MODE_STANDBY);\n"
+     "\t\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OFF, false);\n",
+     "\t\t\tdsi_pwr_panel_regulator_mode_set(&panel->power_info,\n"
+     "\t\t\t\t\"ibb\", REGULATOR_MODE_STANDBY);\n"
+     "\t\tk618_mi_disp_panel_disable_off(panel);\n"
+     "\t\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OFF, false);\n"),
+]
+
 
 def main(argv):
     root = argv[1].rstrip("/")
@@ -7695,7 +7819,7 @@ def main(argv):
                 n += 1
         if n:
             print(f"k618_tp_fix: {repo}: {old} -> {new} in {n} files")
-    cached_edits = CACHED_SPLASH_EDITS + CACHED_DMS_EDITS
+    cached_edits = CACHED_SPLASH_EDITS + CACHED_DMS_EDITS + CACHED_N11_PEAK_EDITS
     for rel, old, new in cached_edits + EDITS:
         optional = (rel, old, new) in cached_edits
         path = os.path.join(root, rel)

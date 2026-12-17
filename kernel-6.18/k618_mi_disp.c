@@ -192,6 +192,7 @@
 #define DOZE_BRIGHTNESS_LBM 2
 
 /* enum mi_panel_state (stock panel+0xc04) */
+#define K618_PANEL_STATE_OFF       0
 #define K618_PANEL_STATE_ON        1
 #define K618_PANEL_STATE_DOZE_HIGH 2
 #define K618_PANEL_STATE_DOZE_LOW  3
@@ -663,6 +664,7 @@ void k618_mi_disp_event(int disp_id, u32 type, u32 len, u64 val)
 /* non-static in dsi_panel.c for us (k618_tp_fix.py); dsi_panel.h declares it for OnePlus only */
 int dsi_panel_tx_cmd_set(struct dsi_panel *panel, enum dsi_cmd_set_type type,
 			 bool do_peripheral_flush);
+int dsi_panel_update_backlight(struct dsi_panel *panel, u32 bl_lvl);
 
 /* ---- brightness: the 1920 Hz PWM switch, command-update patching, HBM ---- */
 
@@ -721,6 +723,20 @@ struct k618_upd_set {
 #define K618_M1_BA_LEN		9	/* BAh payload of the 40/30/24 Hz timing switch */
 #define K618_PEAK_POINTS	75	/* the 13 Ultra's peak gamma: 25 points per colour */
 #define K618_PEAK_LEN		(2 * K618_PEAK_POINTS)	/* B0h..B8h payloads: 18, 18, 14 bytes, 3 times */
+#define K618_PEAK_REGS		9
+#define K618_PEAK_UPD_ENTRIES	36	/* N11's peak gamma command update table */
+static const u8 k618_peak_len[K618_PEAK_REGS] = { 18, 18, 14, 18, 18, 14, 18, 18, 14 };
+static const u8 k618_peak_off[K618_PEAK_REGS] = { 0, 18, 36, 50, 68, 86, 100, 118, 136 };
+
+/* N11's B0h..B8h gamma payloads.  Each row has room for the largest (18 byte) payload. */
+struct k618_gamma_reg {
+	u8 reg[K618_PEAK_REGS][18];
+};
+
+struct k618_peak_upd_set {
+	u8 count;
+	struct k618_upd e[K618_PEAK_UPD_ENTRIES];
+};
 
 /*
  * the 13 Ultra's per-timing values (stock mi_dsi_panel_parse_sub_timing 0x186b4c and
@@ -747,7 +763,10 @@ static const struct {
 
 struct k618_n11_timing {
 	u8 flat_gamma[ARRAY_SIZE(k618_n11_gamma_regs)][2];
-	u8 valid_regs;
+	int gamma_offset[K618_PEAK_POINTS];
+	int gamma_offset_peak4000_120hz[K618_PEAK_POINTS];
+	int gamma_offset_peak3600_60hz[K618_PEAK_POINTS];
+	int gamma_offset_peak3600_120hz[K618_PEAK_POINTS];
 };
 
 struct k618_bl {
@@ -785,11 +804,18 @@ struct k618_bl {
 	bool is_n11;
 	bool n11_flat_default;
 	bool n11_flat;
-	bool n11_gamma_pending;
-	u8 n11_pulses;		/* zero until the emission mode is known */
+	bool n11_nedd_auto_update_gamma;
+	bool n11_first_timing_switch;
+	bool n11_is_32_pulse;
+	bool n11_is_peak_hdr;
+	bool n11_peak_read_done;
+	bool n11_peak_update_done;
+	struct k618_gamma_reg n11_peak_reg;
+	struct k618_gamma_reg n11_peak_reg1;
 	u32 n11_pwm_threshold;
 	ktime_t n11_last_switch;
 	struct k618_n11_timing n11t[K618_TIMINGS];
+	bool skip_event;	/* stock emits the event on its M2 qsync skip, not on a plain skip */
 	bool direct;		/* this write is one stock sends past is_backlight_set_skip() */
 	bool need_fod_anim;	/* mi,need-fod-animal-in-normal-enabled (stock panel+0xa04) */
 	u32 normal_to_aod_51;	/* mi,normal-to-aod-doze-51reg-update-value (stock panel+0x9f8) */
@@ -854,6 +880,46 @@ static void k618_upd_parse(struct k618_upd_set *s, struct device_node *np, const
 		s->e[s->count].len = v[i + 2];
 		s->count++;
 	}
+}
+
+/* N11's peak gamma update table has 36 triples, more than the shared brightness tables. */
+static void k618_peak_upd_parse(struct k618_peak_upd_set *s, struct device_node *np,
+				const char *prop)
+{
+	u32 v[K618_PEAK_UPD_ENTRIES * 3];
+	int n = of_property_count_u32_elems(np, prop);
+	int i;
+
+	s->count = 0;
+	if (n <= 0)
+		return;
+	if (n % 3 || n > (int)ARRAY_SIZE(v) || of_property_read_u32_array(np, prop, v, n)) {
+		pr_warn("%pOFn: %s: %d cells, ignored\n", np, prop, n);
+		return;
+	}
+	for (i = 0; i < n; i += 3) {
+		if (v[i] > 0xff || !v[i + 2] || v[i + 2] > 0xff || v[i + 1] > 0xffff)
+			continue;
+		s->e[s->count].reg = v[i];
+		s->e[s->count].idx = v[i + 1];
+		s->e[s->count].len = v[i + 2];
+		s->count++;
+	}
+}
+
+static void k618_n11_parse_offset(struct device_node *np, const char *prop, int out[75])
+{
+	u32 v[K618_PEAK_POINTS];
+	int i;
+
+	if (of_property_count_u32_elems(np, prop) != K618_PEAK_POINTS ||
+	    of_property_read_u32_array(np, prop, v, K618_PEAK_POINTS)) {
+		pr_warn("%pOFn: %s missing or not %d cells, zeros used\n", np, prop,
+			K618_PEAK_POINTS);
+		return;
+	}
+	for (i = 0; i < K618_PEAK_POINTS; i++)
+		out[i] = (int)v[i];
 }
 
 static bool k618_table(struct device_node *np, const char *prop, u8 *buf)
@@ -1060,8 +1126,15 @@ static void k618_bl_parse(struct k618_bl *b, struct dsi_panel *panel)
 					continue;
 				t->flat_gamma[i][0] = v[0];
 				t->flat_gamma[i][1] = v[1];
-				t->valid_regs |= BIT(i);
 			}
+			k618_n11_parse_offset(child, "mi,mdss-dsi-panel-peak-hdr-gamma-value",
+					      t->gamma_offset);
+			k618_n11_parse_offset(child, "mi,mdss-dsi-panel-peak4000-120hz-gamma-value",
+					      t->gamma_offset_peak4000_120hz);
+			k618_n11_parse_offset(child, "mi,mdss-dsi-panel-peak3600-60hz-gamma-value",
+					      t->gamma_offset_peak3600_60hz);
+			k618_n11_parse_offset(child, "mi,mdss-dsi-panel-peak3600-120hz-gamma-value",
+					      t->gamma_offset_peak3600_120hz);
 		}
 	}
 	of_node_put(timings);
@@ -1751,10 +1824,6 @@ static int k618_dt_read(struct dsi_panel *p, const char *prop, u8 *buf, u32 len,
 	return k618_dsi_display_read(d, &cmd, locked);
 }
 
-/* the 13 Ultra's peak gamma registers B0h..B8h (stock .rodata+0x898f8): lengths, offsets in b->peak */
-static const u8 k618_peak_len[9] = { 18, 18, 14, 18, 18, 14, 18, 18, 14 };
-static const u8 k618_peak_off[9] = { 0, 18, 36, 50, 68, 86, 100, 118, 136 };
-
 /*
  * stock mi_dsi_panel_read_peak_hdr_gamma() (0x18b23c), the 13 Ultra, once per boot after panel on
  * (dsi_display_enable 0x1544dc, and dsi_display_post_enable 0x154c78 while not done), panel_lock
@@ -1834,6 +1903,222 @@ static int k618_m1_peak_send(struct k618_bl *b, struct dsi_panel *p)
 	return rc;
 }
 
+/* active timing's N11 peak gamma update table; 36 entries, parsed on demand */
+static void k618_n11_peak_upd(struct dsi_panel *p, struct k618_peak_upd_set *set)
+{
+	struct device_node *np = k618_timing_node(p);
+
+	set->count = 0;
+	if (!np)
+		return;
+	k618_peak_upd_parse(set, np, "mi,mdss-dsi-peak-gamma-command-update");
+	of_node_put(np);
+}
+
+/*
+ * stock mi_dsi_panel_read_peak_hdr_gamma_N11(): read GIR-off (120 Hz) and GIR-on (60 Hz) gamma,
+ * choose the 4000/3600 nit offset set from the six end points, and build both register payloads.
+ * The caller holds panel_lock.  Error paths intentionally leave the read-pre state and mode_flags
+ * as stock does.
+ */
+static int k618_n11_peak_read(struct k618_bl *b, struct dsi_panel *p)
+{
+	static const u8 peak_gamma_reg[K618_PEAK_REGS] = {
+		0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8,
+	};
+	static const u8 point_start[K618_PEAK_REGS] = { 0, 9, 18, 25, 34, 43, 50, 59, 68 };
+	static const u8 point_count[K618_PEAK_REGS] = { 9, 9, 7, 9, 9, 7, 9, 9, 7 };
+	struct k618_n11_timing zero = {};
+	const struct k618_n11_timing *t;
+	unsigned long mode_flags;
+	u8 gamma_data[K618_PEAK_LEN], gamma_data1[K618_PEAK_LEN];
+	u8 gamma_reg_data[18];
+	int reg_rgb[6], offset[2][6];
+	int i, r, rc, n18, n14, offset_flags = 2;
+	u8 reg_bf = 0x1b;
+
+	if (!b || !b->is_n11 || !p->cur_mode || !p->cur_mode->priv_info)
+		return -EINVAL;
+
+	mode_flags = p->mipi_device.mode_flags;
+	p->mipi_device.mode_flags |= MIPI_DSI_MODE_LPM;
+	memset(gamma_data, 0, sizeof(gamma_data));
+	memset(gamma_data1, 0, sizeof(gamma_data1));
+
+	rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_PEAK_GAMMA_READ_PRE, false);
+	if (rc)
+		goto exit;
+
+	n18 = 0;
+	n14 = 0;
+	for (i = 0; i < K618_PEAK_REGS; i++) {
+		int rd_length = i % 3 != 2 ? 18 : 14;
+
+		memset(gamma_reg_data, 0, sizeof(gamma_reg_data));
+		rc = k618_dcs_read(p, peak_gamma_reg[i], gamma_reg_data, rd_length);
+		memcpy(gamma_data + 18 * n18 + 14 * n14, gamma_reg_data, rd_length);
+		if (rd_length == 18)
+			n18++;
+		else
+			n14++;
+		if (rc < 0 || rc != rd_length)
+			goto exit;
+	}
+
+	k618_patch_cmd_now(p, DSI_CMD_SET_MI_PEAK_GAMMA_READ_PRE,
+			   "mi,mdss-dsi-peak-gamma-read-pre-command-update",
+			   0xbf, &reg_bf, sizeof(reg_bf));
+	rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_PEAK_GAMMA_READ_PRE, false);
+	if (rc)
+		goto exit;
+
+	n18 = 0;
+	n14 = 0;
+	for (i = 0; i < K618_PEAK_REGS; i++) {
+		int rd_length = i % 3 != 2 ? 18 : 14;
+
+		memset(gamma_reg_data, 0, sizeof(gamma_reg_data));
+		rc = k618_dcs_read(p, peak_gamma_reg[i], gamma_reg_data, rd_length);
+		memcpy(gamma_data1 + 18 * n18 + 14 * n14, gamma_reg_data, rd_length);
+		if (rd_length == 18)
+			n18++;
+		else
+			n14++;
+		if (rc < 0 || rc != rd_length)
+			goto exit;
+	}
+
+	rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_PEAK_GAMMA_READ_PRE_DISABLE, false);
+	if (rc)
+		goto exit;
+
+	b->n11_peak_read_done = true;
+
+	reg_rgb[0] = (gamma_data[48] << 8) | gamma_data[49];
+	reg_rgb[1] = (gamma_data[98] << 8) | gamma_data[99];
+	reg_rgb[2] = (gamma_data[148] << 8) | gamma_data[149];
+	reg_rgb[3] = (gamma_data1[48] << 8) | gamma_data1[49];
+	reg_rgb[4] = (gamma_data1[98] << 8) | gamma_data1[99];
+	reg_rgb[5] = (gamma_data1[148] << 8) | gamma_data1[149];
+
+	t = p->cur_mode->mode_idx < K618_TIMINGS ? &b->n11t[p->cur_mode->mode_idx] : &zero;
+	offset[0][0] = t->gamma_offset_peak4000_120hz[24];
+	offset[0][1] = t->gamma_offset_peak4000_120hz[49];
+	offset[0][2] = t->gamma_offset_peak4000_120hz[74];
+	offset[0][3] = t->gamma_offset[24];
+	offset[0][4] = t->gamma_offset[49];
+	offset[0][5] = t->gamma_offset[74];
+	offset[1][0] = t->gamma_offset_peak3600_120hz[24];
+	offset[1][1] = t->gamma_offset_peak3600_120hz[49];
+	offset[1][2] = t->gamma_offset_peak3600_120hz[74];
+	offset[1][3] = t->gamma_offset_peak3600_60hz[24];
+	offset[1][4] = t->gamma_offset_peak3600_60hz[49];
+	offset[1][5] = t->gamma_offset_peak3600_60hz[74];
+
+	for (i = 0; i < 6; i++) {
+		if (reg_rgb[i] + offset[0][i] >= 4095) {
+			offset_flags = 1;
+			break;
+		}
+	}
+	if (offset_flags == 1) {
+		for (i = 0; i < 6; i++) {
+			if (reg_rgb[i] + offset[1][i] >= 4095) {
+				offset_flags = 0;
+				break;
+			}
+		}
+	}
+
+	for (i = 0; i < K618_PEAK_POINTS; i++) {
+		int h0, h1;
+
+		if (offset_flags == 2) {
+			h0 = ((gamma_data[2 * i] << 8) | gamma_data[2 * i + 1]) +
+			     t->gamma_offset_peak4000_120hz[i];
+			h1 = ((gamma_data1[2 * i] << 8) | gamma_data1[2 * i + 1]) +
+			     t->gamma_offset[i];
+		} else if (offset_flags == 1) {
+			h0 = ((gamma_data[2 * i] << 8) | gamma_data[2 * i + 1]) +
+			     t->gamma_offset_peak3600_120hz[i];
+			h1 = ((gamma_data1[2 * i] << 8) | gamma_data1[2 * i + 1]) +
+			     t->gamma_offset_peak3600_60hz[i];
+		} else {
+			h0 = (gamma_data[2 * i] << 8) | gamma_data[2 * i + 1];
+			h1 = (gamma_data1[2 * i] << 8) | gamma_data1[2 * i + 1];
+		}
+		for (r = 0; r < K618_PEAK_REGS; r++) {
+			if (i < point_start[r] + point_count[r])
+				break;
+		}
+		b->n11_peak_reg.reg[r][2 * (i - point_start[r])] = (h0 >> 8) & 0xff;
+		b->n11_peak_reg.reg[r][2 * (i - point_start[r]) + 1] = h0 & 0xff;
+		b->n11_peak_reg1.reg[r][2 * (i - point_start[r])] = (h1 >> 8) & 0xff;
+		b->n11_peak_reg1.reg[r][2 * (i - point_start[r]) + 1] = h1 & 0xff;
+	}
+	pr_info("%s: N11 peak gamma read, offset set %d (2=4000, 1=3600, 0=none)\n",
+		p->name, offset_flags);
+
+exit:
+	p->mipi_device.mode_flags = mode_flags;
+	return rc;
+}
+
+/* stock mi_dsi_panel_cal_send_peak_hdr_gamma(): patch B0h..B8h with the 120 Hz set and send */
+static int k618_n11_peak_send(struct k618_bl *b, struct dsi_panel *p)
+{
+	struct k618_peak_upd_set set;
+	int i, rc;
+
+	k618_n11_peak_upd(p, &set);
+	for (i = 0; i < set.count; i++) {
+		const struct k618_upd *e = &set.e[i];
+		int r = e->reg - 0xb0;
+
+		if (r < 0 || r >= K618_PEAK_REGS)
+			continue;
+		k618_patch(p, DSI_CMD_SET_MI_PEAK_GAMMA, e, b->n11_peak_reg.reg[r],
+			   k618_peak_len[r]);
+	}
+	dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_PEAK_GAMMA_READ_PRE, false);
+	rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_PEAK_GAMMA, false);
+	b->n11_peak_update_done = true;
+	return rc;
+}
+
+/* stock mi_dsi_panel_cal_update_peak_hdr_gamma_N11(): populate the active mode's peak command */
+static int k618_n11_peak_update(struct k618_bl *b, struct dsi_panel *p)
+{
+	struct k618_peak_upd_set set;
+	int i;
+
+	if (!b || !b->is_n11 || !p->cur_mode || !p->cur_mode->priv_info)
+		return -EINVAL;
+	if (!b->n11_peak_read_done)
+		return -EINVAL;
+
+	k618_n11_peak_upd(p, &set);
+	for (i = 0; i < set.count; i++) {
+		const struct k618_upd *e = &set.e[i];
+		struct k618_gamma_reg *reg;
+		int r = e->reg - 0xb0;
+
+		if ((e->idx >= 4 && e->idx <= 12) ||
+		    (e->idx >= 24 && e->idx <= 32))
+			reg = &b->n11_peak_reg;
+		else if ((e->idx >= 14 && e->idx <= 22) ||
+			 (e->idx >= 34 && e->idx <= 42))
+			reg = &b->n11_peak_reg1;
+		else
+			continue;
+		if (r < 0 || r >= K618_PEAK_REGS)
+			continue;
+		k618_patch(p, DSI_CMD_SET_MI_PEAK_GAMMA, e, reg->reg[r], k618_peak_len[r]);
+	}
+	b->n11_peak_update_done = true;
+	return 0;
+}
+
 /* peak HDR off: the flat-off command with the normal 26h/2Fh (stock 0x18c88c, 0x186444) */
 static void k618_m1_peak_off(struct k618_bl *b, struct dsi_panel *p, const char *why)
 {
@@ -1871,7 +2156,29 @@ static int k618_peak(struct dsi_display *d, int disp_id, int val)
 		goto out;
 	}
 	b = k618_bl_get(p);
-	if (!b || !b->is_m1 || !m1_peak)
+	if (!b)
+		goto out;
+	if (b->is_n11) {
+		if (val) {
+			/*
+			 * Stock set_disp_param passes PEAK_HDR_MODE_BL straight to
+			 * dsi_panel_update_backlight(), bypassing is_backlight_set_skip() and
+			 * leaving last_bl_level alone.
+			 */
+			dsi_panel_update_backlight(p, 0xfff);
+		}
+		if (!b->n11_peak_update_done) {
+			rc = k618_n11_peak_send(b, p);
+			if (rc)
+				pr_err("%s: peak gamma: %d\n", p->name, rc);
+		}
+		if (g_mi)
+			g_mi->feature_val[disp_id][DISP_FEATURE_PEAK_HDR_MODE] = val;
+		rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_FLAT_MODE_OFF, false);
+		pr_info("%s: N11 peak hdr %d: flat off %d\n", p->name, val, rc);
+		goto out;
+	}
+	if (!b->is_m1 || !m1_peak)
 		goto out;
 	if (!b->peak_sent && !b->peak_read)
 		k618_m1_peak_read(b, p);	/* not read after panel on: once more now */
@@ -1904,78 +2211,223 @@ out:
 	return rc;
 }
 
-/* The full sets cross DBV 98/99 in order. First light and FOD use the B2-only sets. */
-static void k618_n11_pwm(struct k618_bl *b, struct dsi_panel *p, u32 bl, bool fod_transition)
+/*
+ * Local-HBM paths use the NO51 pulse sets and update the shared 32/16-pulse state immediately,
+ * as stock does.  The backlight path itself uses k618_n11_em_cycle() below.
+ */
+static void k618_n11_lhbm_pulse(struct k618_bl *b, struct dsi_panel *p, u32 bl)
 {
 	enum dsi_cmd_set_type type;
-	bool no51;
-	u8 pulses;
+	bool is32;
 	int rc;
 
-	if (!b->n11_pwm_threshold || !bl || b->bid <= 0 ||
-	    !p->panel_initialized || !p->cur_mode || !p->cur_mode->priv_info)
+	if (!b || !b->is_n11 || !bl)
 		return;
-	pulses = bl <= b->n11_pwm_threshold ? 32 : 16;
-	if (b->n11_pulses == pulses && !fod_transition)
-		return;
-
-	no51 = fod_transition || !b->n11_pulses;
-	if (pulses == 32)
-		type = no51 ? DSI_CMD_SET_MI_32PULSE_NO51 : DSI_CMD_SET_MI_32PULSE;
-	else
-		type = no51 ? DSI_CMD_SET_MI_16PULSE_NO51 : DSI_CMD_SET_MI_16PULSE;
-	if (!p->cur_mode->priv_info->cmd_sets[type].count)
-		return;
+	is32 = bl <= b->n11_pwm_threshold;
+	type = is32 ? DSI_CMD_SET_MI_32PULSE_NO51 : DSI_CMD_SET_MI_16PULSE_NO51;
 	rc = dsi_panel_tx_cmd_set(p, type, false);
-	if (rc) {
-		b->n11_pulses = 0;
-		pr_warn_ratelimited("%s: N11 %u-pulse at DBV %u failed: %d\n",
-				    p->name, pulses, bl, rc);
-		return;
-	}
-	b->n11_pulses = pulses;
-	DRM_DEBUG("%s: N11 %u-pulse%s at DBV %u\n", p->name, pulses,
-		  no51 ? " no51" : "", bl);
+	b->n11_is_32_pulse = is32;
+	if (rc)
+		pr_warn_ratelimited("%s: N11 LHBM %s NO51 at DBV %u failed: %d\n",
+				    p->name, is32 ? "32-pulse" : "16-pulse", bl, rc);
 }
 
-static void k618_n11_gamma_update(struct k618_bl *b, struct dsi_panel *p)
+/* stock dsi_panel_send_em_cycle_setting_N11(): the normal 32/16-pulse state machine */
+static void k618_n11_em_cycle(struct k618_bl *b, struct dsi_panel *p, u32 bl)
 {
-	u32 frame_us;
+	enum dsi_cmd_set_type type;
+	bool is32;
 	int rc;
 
-	if (!b->n11_gamma_pending || b->panel_state != K618_PANEL_STATE_ON ||
-	    !p->cur_mode || !p->cur_mode->priv_info ||
-	    !p->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_MI_AUTO_UPDATE_GAMMA].count)
+	if (!b || !b->is_n11 || !k618_bid(b) || !bl)
 		return;
-	if (b->last_fps && b->n11_last_switch) {
-		frame_us = USEC_PER_SEC / b->last_fps;
-		if (ktime_us_delta(ktime_get(), b->n11_last_switch) <= frame_us)
-			usleep_range(frame_us, frame_us + 10);
+
+	if (!b->last_bl) {
+		is32 = bl <= b->n11_pwm_threshold;
+		type = is32 ? DSI_CMD_SET_MI_32PULSE_NO51 : DSI_CMD_SET_MI_16PULSE_NO51;
+		rc = dsi_panel_tx_cmd_set(p, type, false);
+		b->n11_is_32_pulse = is32;
+		if (rc)
+			pr_err("%s: N11 initial %s at DBV %u: %d\n", p->name,
+			       is32 ? "32-pulse NO51" : "16-pulse NO51", bl, rc);
+		else
+			DRM_DEBUG("%s: N11 initial %s at DBV %u\n", p->name,
+				  is32 ? "32-pulse NO51" : "16-pulse NO51", bl);
+		return;
+	}
+
+	if (bl <= b->n11_pwm_threshold && !b->n11_is_32_pulse) {
+		rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_32PULSE, false);
+		b->n11_is_32_pulse = true;
+		if (rc)
+			pr_err("%s: N11 DSI_CMD_SET_MI_32PULSE at DBV %u: %d\n",
+			       p->name, bl, rc);
+		else
+			DRM_DEBUG("%s: N11 32-pulse at DBV %u\n", p->name, bl);
+	} else if (bl > b->n11_pwm_threshold && b->n11_is_32_pulse) {
+		b->n11_is_32_pulse = false;
+		rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_16PULSE, false);
+		if (rc)
+			pr_err("%s: N11 DSI_CMD_SET_MI_16PULSE at DBV %u: %d\n",
+			       p->name, bl, rc);
+		else
+			DRM_DEBUG("%s: N11 16-pulse at DBV %u\n", p->name, bl);
+	}
+}
+
+/* stock dsi_panel_update_backlight()/dsi_panel_set_backlight() 3901..4095 state machine */
+static void k618_n11_peak_state_locked(struct k618_bl *b, struct dsi_panel *p, u32 bl)
+{
+	int rc = 0;
+
+	if (!b || !b->is_n11)
+		return;
+	if (bl >= 3901 && bl < 4096 && !b->n11_is_peak_hdr) {
+		rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_FLAT_MODE_OFF, false);
+		rc |= dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_FLAT_MODE_OFF_SEC, false);
+		b->n11_is_peak_hdr = true;
+		pr_info("%s: bl_lvl %u, N11 peak hdr on, flat mode off: %d\n",
+			p->name, bl, rc);
+	}
+	if (bl != 0 && bl < 3901 && b->n11_is_peak_hdr) {
+		if (g_mi && g_mi->feature_val[k618_panel_id(p)][DISP_FEATURE_FLAT_MODE]) {
+			rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_FLAT_MODE_ON, false);
+			rc |= dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_FLAT_MODE_ON_SEC, false);
+		}
+		b->n11_is_peak_hdr = false;
+		pr_info("%s: bl_lvl %u, N11 exit peak hdr: %d\n", p->name, bl, rc);
+	}
+}
+
+/* stock mi_dsi_panel_set_gamma_update_reg() */
+static void k618_n11_gamma_update_reg(struct k618_bl *b, struct dsi_panel *p)
+{
+	u32 vsync_period_us;
+	int rc;
+
+	if (!b || !b->is_n11 || b->panel_state != K618_PANEL_STATE_ON ||
+	    !b->n11_nedd_auto_update_gamma)
+		return;
+	if (b->last_fps) {
+		vsync_period_us = USEC_PER_SEC / b->last_fps;
+		if (ktime_us_delta(ktime_get(), b->n11_last_switch) <= vsync_period_us)
+			usleep_range(vsync_period_us, vsync_period_us + 10);
 	}
 	rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_AUTO_UPDATE_GAMMA, false);
-	if (rc) {
-		pr_warn_ratelimited("%s: N11 gamma update failed: %d\n", p->name, rc);
-		return;
-	}
-	b->n11_gamma_pending = false;
-	DRM_DEBUG("%s: N11 gamma update at %u Hz\n", p->name, b->last_fps);
+	if (rc)
+		pr_err("%s: DSI_CMD_SET_MI_AUTO_UPDATE_GAMMA: %d\n", p->name, rc);
+	else
+		b->n11_nedd_auto_update_gamma = false;
 }
 
-/* Stock rewrites 26h, C0h and DFh in the new timing with its current Flat Mode values. */
+static const u16 k618_n11_alpha[328];
+
+/* stock mi_dsi_update_lhbm_cmd_87reg() from is_backlight_set_skip(), with the new level */
+static void k618_n11_lhbm_87reg(struct k618_bl *b, struct dsi_panel *p,
+				enum dsi_cmd_set_type type, u32 bl)
+{
+	const char *upd;
+	u8 v[2];
+	u32 a;
+
+	if (!b->lhbm_alpha)
+		return;
+	if (type == DSI_CMD_SET_MI_LOCAL_HBM_NORMAL_WHITE_1000NIT)
+		upd = "mi,mdss-dsi-local-hbm-normal-white-1000nit-command-update";
+	else if (type == DSI_CMD_SET_MI_LOCAL_HBM_NORMAL_WHITE_110NIT)
+		upd = "mi,mdss-dsi-local-hbm-normal-white-110nit-command-update";
+	else
+		return;
+	if (bl > 327)
+		a = 0xfff;
+	else
+		a = bl < ARRAY_SIZE(k618_n11_alpha) ? k618_n11_alpha[bl] : 0xfff;
+	v[0] = 0x10 | ((a >> 8) & 0x0f);
+	v[1] = a & 0xff;
+	k618_patch_cmd_now(p, type, upd, 0x87, v, sizeof(v));
+}
+
+/*
+ * Stock walks the new timing's update table and rewrites 26h, C0h and DFh with the current Flat
+ * Mode values.  A missing gamma-cfg property leaves the local value at zero, so an update entry
+ * for that register is still written with zero.
+ */
 static void k618_n11_timing_gamma(struct k618_bl *b, struct dsi_panel *p)
 {
 	const struct k618_n11_timing *t;
+	bool flat_on = b->n11_flat;
 	unsigned int i;
 
 	if (!p->cur_mode || p->cur_mode->mode_idx >= K618_TIMINGS)
 		return;
+	if (g_mi)
+		flat_on = g_mi->feature_val[k618_panel_id(p)][DISP_FEATURE_FLAT_MODE] == 1;
 	t = &b->n11t[p->cur_mode->mode_idx];
 	for (i = 0; i < ARRAY_SIZE(k618_n11_gamma_regs); i++) {
-		if (!(t->valid_regs & BIT(i)))
-			continue;
 		k618_patch_reg(b, p, K618_UPD_TIMING_SWITCH, k618_n11_gamma_regs[i].reg,
-			       &t->flat_gamma[i][!b->n11_flat], 1, false);
+			       &t->flat_gamma[i][!flat_on], 1, false);
 	}
+}
+
+static void k618_lhbm_dimming(struct k618_bl *b, struct dsi_panel *p);
+
+/*
+ * dsi_panel_update_backlight(), before the DCS 51h write: stock's N11 ordering is generic
+ * em-cycle (a no-op for N11), N11 em-cycle, peak state machine, then gamma update.
+ */
+void k618_mi_disp_update_backlight_pre(struct dsi_panel *panel, u32 bl_lvl)
+{
+	struct k618_bl *b = k618_bl_get(panel);
+
+	if (!b || !b->is_n11)
+		return;
+	k618_n11_em_cycle(b, panel, bl_lvl);
+	k618_n11_peak_state_locked(b, panel, bl_lvl);
+	k618_n11_gamma_update_reg(b, panel);
+}
+
+/* dsi_panel_set_backlight(), after is_backlight_set_skip() and before update_backlight() */
+void k618_mi_disp_peak_state(struct dsi_panel *panel, u32 bl_lvl)
+{
+	struct k618_bl *b = k618_bl_get(panel);
+
+	if (b && b->is_n11)
+		k618_n11_peak_state_locked(b, panel, bl_lvl);
+}
+
+/* dsi_panel_update_backlight(), at its event label (not taken by is_backlight_set_skip()) */
+void k618_mi_disp_bl_event(struct dsi_panel *panel, u32 bl_lvl)
+{
+	if (!g_mi || !panel || !panel->host)
+		return;
+	k618_notify_u32(k618_panel_id(panel), MI_DISP_EVENT_51_BRIGHTNESS, bl_lvl);
+}
+
+/*
+ * Stock's mi_dsi_panel_update_last_bl_level() call: on skipped writes it runs without an event,
+ * except M2's qsync skip (which returns through update_backlight and still notifies).
+ */
+void k618_mi_disp_bl_last(struct dsi_panel *panel, u32 bl_lvl)
+{
+	struct k618_bl *b;
+	u32 req = bl_lvl;
+	bool emit = false;
+
+	if (!g_mi || !panel || !panel->host)
+		return;
+	b = k618_bl_get(panel);
+	if (b) {
+		req = b->pre_done ? b->req_bl : bl_lvl;
+		emit = b->skip_event;
+		b->skip_event = false;
+		b->pre_done = false;
+		b->last_bl = req;
+		if (b->lhbm_dimming && b->last_bl &&
+		    !k618_fod_lit(b, k618_panel_id(panel)))
+			k618_lhbm_dimming(b, panel);
+	}
+	if (emit)
+		k618_notify_u32(k618_panel_id(panel), MI_DISP_EVENT_51_BRIGHTNESS, bl_lvl);
 }
 
 /* ---- hooks dsi_panel.c calls (panel_lock held) ---- */
@@ -1984,6 +2436,7 @@ bool k618_mi_disp_bl_pre(struct dsi_panel *panel, u32 *bl_lvl)
 {
 	struct k618_bl *b;
 	u32 bl;
+	int id;
 
 	if (!g_mi || !bl_lvl)
 		return true;
@@ -1993,9 +2446,48 @@ bool k618_mi_disp_bl_pre(struct dsi_panel *panel, u32 *bl_lvl)
 	bl = *bl_lvl;
 	b->req_bl = bl;
 	b->pre_done = true;
-	if (!b->is_m2) {
-		int id = k618_panel_id(panel);
+	b->skip_event = false;
+	id = k618_panel_id(panel);
 
+	if (b->is_n11) {
+		/*
+		 * stock is_backlight_set_skip() for N11.  A lit fingerprint area skips 51h, but
+		 * 1000/110 nit normal commands get an 87h alpha update and are sent again.
+		 */
+		if (k618_fod_lit(b, id)) {
+			if (bl) {
+				int lhbm = g_mi->feature_val[id][DISP_FEATURE_LOCAL_HBM];
+
+				if (lhbm == LOCAL_HBM_NORMAL_WHITE_1000NIT ||
+				    lhbm == LOCAL_HBM_HLPM_WHITE_1000NIT) {
+					k618_n11_lhbm_87reg(b, panel,
+						DSI_CMD_SET_MI_LOCAL_HBM_NORMAL_WHITE_1000NIT, bl);
+					dsi_panel_tx_cmd_set(panel,
+						DSI_CMD_SET_MI_LOCAL_HBM_NORMAL_WHITE_1000NIT,
+						false);
+				} else if (lhbm == LOCAL_HBM_NORMAL_WHITE_110NIT ||
+					   lhbm == LOCAL_HBM_HLPM_WHITE_110NIT) {
+					k618_n11_lhbm_87reg(b, panel,
+						DSI_CMD_SET_MI_LOCAL_HBM_NORMAL_WHITE_110NIT, bl);
+					dsi_panel_tx_cmd_set(panel,
+						DSI_CMD_SET_MI_LOCAL_HBM_NORMAL_WHITE_110NIT,
+						false);
+				} else {
+					pr_info("%s: skip 51h %u due to FOD/LHBM\n",
+						panel->name, bl);
+				}
+			} else {
+				pr_info("%s: skip 51h 0 due to FOD/LHBM\n", panel->name);
+			}
+			return false;
+		}
+		if (k618_dc_skip(b, id, bl))
+			return false;
+		if (panel->power_mode == SDE_MODE_DPMS_LP1)
+			return bl != 0;
+		return true;
+	}
+	if (!b->is_m2) {
 		/*
 		 * stock is_backlight_set_skip() (0x186248): with DC on and a crc_skip_backlight
 		 * panel, no 51h below the threshold -- unless the fingerprint area is lit (stock
@@ -2021,10 +2513,6 @@ bool k618_mi_disp_bl_pre(struct dsi_panel *panel, u32 *bl_lvl)
 		/* stock dsi_panel_update_backlight() 0x15a0f0: the 13 Ultra's sets go before 51h */
 		if (b->is_m1)
 			k618_m1_dbi(b, panel, bl);
-		if (b->is_n11 && !b->in_lp && (b->direct || !k618_fod_lit(b, id))) {
-			k618_n11_pwm(b, panel, bl, false);
-			k618_n11_gamma_update(b, panel);
-		}
 		return true;
 	}
 	/*
@@ -2045,7 +2533,12 @@ bool k618_mi_disp_bl_pre(struct dsi_panel *panel, u32 *bl_lvl)
 	k618_em_switch(b, panel, bl);
 	*bl_lvl = bl;
 	/* stock: no 51h while qsync is on; the qsync-off command carries the level (k618_mi_disp_qsync) */
-	return !(b->qsync_on && bl);
+	if (b->qsync_on && bl) {
+		/* Stock reaches its event label inside update_backlight on this skip. */
+		b->skip_event = true;
+		return false;
+	}
+	return true;
 }
 
 /*
@@ -2072,17 +2565,77 @@ void k618_mi_disp_timing_switch(struct dsi_panel *panel)
 	if (b->is_n11)
 		k618_n11_timing_gamma(b, panel);
 	k618_em_update(b, panel, K618_UPD_TIMING_SWITCH, b->last_bl);
-	k618_last_fps(b, panel);
 	k618_hw_fps(panel);	/* stock dsi_display_set_mode(): the new mode's rate */
 }
 
 void k618_mi_disp_timing_switch_done(struct dsi_panel *panel, int rc)
 {
 	struct k618_bl *b = k618_bl_get(panel);
+	int grc;
 
-	if (!b || !b->is_n11 || rc)
+	if (!b)
 		return;
-	b->n11_last_switch = ktime_get();
+	if (b->is_n11) {
+		/* stock mi_dsi_first_timing_switch(): uses the previous last_refresh_rate */
+		if (b->panel_state == K618_PANEL_STATE_ON && b->n11_first_timing_switch) {
+			u32 vsync_period_us = b->last_fps ? USEC_PER_SEC / b->last_fps : 0;
+
+			if (vsync_period_us)
+				usleep_range(vsync_period_us, vsync_period_us + 10);
+			grc = dsi_panel_tx_cmd_set(panel,
+						    DSI_CMD_SET_MI_AUTO_UPDATE_GAMMA,
+						    false);
+			if (grc)
+				pr_err("%s: first timing switch auto update gamma: %d\n",
+				       panel->name, grc);
+		}
+		/* Stock clears first_timing_switch at the end of dsi_panel_switch_locked(). */
+		b->n11_first_timing_switch = false;
+	}
+	k618_last_fps(b, panel);
+	if (b->is_n11)
+		b->n11_last_switch = ktime_get();
+}
+
+/*
+ * dsi_panel_enable(), immediately after DSI_CMD_SET_ON and before its rc check.  Stock ignores
+ * cal_update's return, then replaces rc with PEAK_GAMMA only when update_done is set.
+ */
+void k618_mi_disp_enable_after_on(struct dsi_panel *panel, int *rc)
+{
+	struct k618_bl *b = k618_bl_get(panel);
+
+	if (!b || !b->is_n11 || !rc || *rc)
+		return;
+	if (!b->n11_peak_read_done)
+		k618_n11_peak_read(b, panel);
+	k618_n11_peak_update(b, panel);
+	if (b->n11_peak_update_done)
+		*rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_PEAK_GAMMA, false);
+}
+
+/* dsi_panel_disable(), after panel_lock, before ESD recovery decides whether OFF is sent */
+void k618_mi_disp_panel_disable_pre(struct dsi_panel *panel)
+{
+	struct k618_bl *b = k618_bl_get(panel);
+	int id;
+
+	if (!b || !b->is_n11 || !g_mi)
+		return;
+	id = k618_panel_id(panel);
+	if (g_mi->feature_val[id][DISP_FEATURE_PEAK_HDR_MODE]) {
+		g_mi->feature_val[id][DISP_FEATURE_PEAK_HDR_MODE] = 0;
+		dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_FLAT_MODE_OFF, false);
+	}
+}
+
+/* dsi_panel_disable(), in the non-ESD branch immediately before DSI_CMD_SET_OFF */
+void k618_mi_disp_panel_disable_off(struct dsi_panel *panel)
+{
+	struct k618_bl *b = k618_bl_get(panel);
+
+	if (b && b->is_n11)
+		dsi_panel_update_backlight(panel, 0);
 }
 
 void k618_mi_disp_dms_post_enable(struct dsi_panel *panel)
@@ -2095,7 +2648,7 @@ void k618_mi_disp_dms_post_enable(struct dsi_panel *panel)
 	mutex_lock(&panel->panel_lock);
 	b = k618_bl_get(panel);
 	if (b && b->panel_state == K618_PANEL_STATE_ON)
-		b->n11_gamma_pending = true;
+		b->n11_nedd_auto_update_gamma = true;
 	mutex_unlock(&panel->panel_lock);
 }
 
@@ -2211,7 +2764,6 @@ void k618_mi_disp_post_lp(struct dsi_panel *panel, int rc)
 	if (!b || rc)
 		return;
 	b->in_lp = true;
-	b->n11_pulses = 0;
 	k618_doze_send(b, panel);
 }
 
@@ -2250,8 +2802,6 @@ void k618_mi_disp_post_nolp(struct dsi_panel *panel, int rc)
 		from_doze = k618_in_doze(b);
 		b->in_lp = false;
 		b->panel_state = K618_PANEL_STATE_ON;
-		if (b->is_n11)
-			b->n11_pulses = 0;
 		if (b->is_m2) {
 			b->em_16p = true;
 			/*
@@ -2272,7 +2822,7 @@ void k618_mi_disp_post_nolp(struct dsi_panel *panel, int rc)
 		k618_switch_locked(panel, "nolp");
 }
 
-/* stock dsi_panel_disable(): em state, 0-size, HBM, qsync... cleared; last level 0 = "first" next time */
+/* stock dsi_panel_disable(): state cleared, except the N11 gamma read_done cache */
 void k618_mi_disp_panel_off(struct dsi_panel *panel)
 {
 	struct k618_bl *b = k618_bl_get(panel);
@@ -2281,27 +2831,31 @@ void k618_mi_disp_panel_off(struct dsi_panel *panel)
 	if (!b)
 		return;
 	b->em_16p = false;
-	b->n11_pulses = 0;
-	b->n11_gamma_pending = false;
-	b->n11_last_switch = 0;
+	b->n11_is_32_pulse = false;
+	b->n11_nedd_auto_update_gamma = false;
+	b->n11_is_peak_hdr = false;
+	b->n11_peak_update_done = false;
+	b->skip_event = false;
 	b->qsync_on = false;
 	b->hbm_on = false;
-	b->last_bl = 0;
+	if (!b->is_n11)
+		b->last_bl = 0;
 	b->pre_done = false;
 	b->in_lp = false;	/* the doze level asked for stays: the next AOD sends it again */
-	b->panel_state = K618_PANEL_STATE_ON;
+	b->panel_state = K618_PANEL_STATE_OFF;
 	b->lhbm_on = false;
 	b->lhbm_dimming = false;
-	/*
-	 * stock dsi_panel_disable() 0x1641cc / 0x1642a0: peak HDR off, its gamma sent again after
-	 * the next panel on. Stock also sends the flat-off command first; this hook runs after the
-	 * panel is off, so that is left out (the next 26h/2Fh rewrite recomputes it).
-	 */
 	b->peak_on = false;
 	b->peak_sent = false;
 	if (g_mi) {
-		g_mi->feature_val[k618_panel_id(panel)][DISP_FEATURE_HBM] = 0;
-		g_mi->feature_val[k618_panel_id(panel)][DISP_FEATURE_PEAK_HDR_MODE] = 0;
+		int id = k618_panel_id(panel);
+
+		g_mi->feature_val[id][DISP_FEATURE_HBM] = 0;
+		g_mi->feature_val[id][DISP_FEATURE_HBM_FOD] = 0;
+		g_mi->feature_val[id][DISP_FEATURE_LOCAL_HBM] = LOCAL_HBM_OFF_TO_NORMAL;
+		g_mi->feature_val[id][DISP_FEATURE_FLAT_MODE] = 0;
+		g_mi->feature_val[id][DISP_FEATURE_FP_STATUS] = 0;
+		g_mi->feature_val[id][DISP_FEATURE_PEAK_HDR_MODE] = 0;
 	}
 }
 
@@ -2359,6 +2913,12 @@ static int k618_hbm(struct dsi_display *d, int val)
 		goto out;
 	}
 	b = k618_bl_get(p);
+	if (b && b->is_n11) {
+		/* N11 only stores HBM and sends MI_DISP_EVENT_HBM; no HBM command set goes out. */
+		b->hbm_on = val == 1;
+		rc = 0;
+		goto out;
+	}
 	if (b && b->is_m1) {
 		b->hbm_on = val == 1;
 		rc = 0;
@@ -2392,11 +2952,7 @@ out:
 	return rc;
 }
 
-/*
- * stock set_disp_param features 22/23 (0x18ca44): remember the level, then the backlight path
- * (dsi_panel_update_backlight: dead zone, em-cycle, 51h). Here dsi_panel_set_backlight() carries
- * the same hooks; the backlight device's own value is left alone, as on stock.
- */
+/* stock set_disp_param features 22/23: remember the level, then call update_backlight directly */
 static int k618_set_level(struct dsi_display *d, int val)
 {
 	struct dsi_panel *p = d->panel;
@@ -2412,15 +2968,9 @@ static int k618_set_level(struct dsi_display *d, int val)
 		rc = -ENODEV;
 	} else {
 		b = k618_bl_get(p);
-		if (b) {
-			b->last_bl = val;
-			/* stock sends these with dsi_panel_update_backlight(), past
-			 * is_backlight_set_skip() */
-			b->direct = true;
-		}
-		rc = dsi_panel_set_backlight(p, val);
 		if (b)
-			b->direct = false;
+			b->last_bl = val;
+		rc = dsi_panel_update_backlight(p, val);
 	}
 	mutex_unlock(&p->panel_lock);
 	return rc;
@@ -2448,13 +2998,10 @@ static int k618_flat(struct dsi_display *d, int val)
 		k618_m1_gamma(b, p, val == 1 ? K618_M1_FLAT_ON : K618_M1_FLAT_OFF);
 	rc = dsi_panel_tx_cmd_set(p, val == 1 ? DSI_CMD_SET_MI_FLAT_MODE_ON :
 				  DSI_CMD_SET_MI_FLAT_MODE_OFF, false);
-	if (!rc && b && b->is_n11) {
-		rc = dsi_panel_tx_cmd_set(p, val == 1 ? DSI_CMD_SET_MI_FLAT_MODE_ON_SEC :
-					  DSI_CMD_SET_MI_FLAT_MODE_OFF_SEC, false);
-		if (!rc) {
-			b->n11_flat = val == 1;
-			DRM_DEBUG("%s: N11 Flat Mode %u (both sets)\n", p->name, b->n11_flat);
-		}
+	if (b && b->is_n11) {
+		rc |= dsi_panel_tx_cmd_set(p, val == 1 ? DSI_CMD_SET_MI_FLAT_MODE_ON_SEC :
+					   DSI_CMD_SET_MI_FLAT_MODE_OFF_SEC, false);
+		b->n11_flat = val == 1;
 	}
 out:
 	mutex_unlock(&p->panel_lock);
@@ -3050,7 +3597,7 @@ static int k618_lhbm(struct dsi_display *d, int state)
 	switch (state) {
 	case LOCAL_HBM_NORMAL_WHITE_1000NIT:
 		if (b->is_n11)
-			k618_n11_pwm(b, p, b->last_bl, true);
+			k618_n11_lhbm_pulse(b, p, b->last_bl);
 		/*
 		 * stock: bl_max in HBM (M3: the last level), the doze level's dbv in AOD, else the
 		 * last level -- into the 3-pulse command's 51h; the 16-pulse twin has no
@@ -3073,7 +3620,7 @@ static int k618_lhbm(struct dsi_display *d, int state)
 	case LOCAL_HBM_NORMAL_WHITE_110NIT:
 	case LOCAL_HBM_NORMAL_GREEN_500NIT:
 		if (b->is_n11)
-			k618_n11_pwm(b, p, b->last_bl, true);
+			k618_n11_lhbm_pulse(b, p, b->last_bl);
 		type = k618_lhbm_cmd(state, b->em_16p);
 		k618_m1_lhbm(b, p, state, type);
 		if (alpha)
@@ -3108,7 +3655,7 @@ static int k618_lhbm(struct dsi_display *d, int state)
 				k618_bl_direct(p, b->last_bl);
 		}
 		if (b->is_n11)
-			k618_n11_pwm(b, p, b->last_bl, true);
+			k618_n11_lhbm_pulse(b, p, b->last_bl);
 		if (b->hbm_on) {
 			/* back to the global HBM: off-to-hbm (63) with 51h = the last level */
 			k618_dbv2(dbv, b->last_bl);
@@ -3410,6 +3957,8 @@ static int k618_set_feature(int disp_id, u32 feature_id, int val)
 		break;
 	case DISP_FEATURE_PEAK_HDR_MODE:
 		rc = k618_peak(d, disp_id, val);
+		if (rc == -ENODEV)
+			return rc;
 		break;
 	default:
 		/*
@@ -3573,11 +4122,15 @@ void k618_mi_disp_panel_on(struct dsi_panel *panel)
 	k618_notify_u32(id, MI_DISP_EVENT_POWER, 1 /* SDE_MODE_DPMS_ON */);
 	b = k618_bl_get(panel);   /* dsi_panel_enable() holds panel_lock */
 	if (b) {
+		b->panel_state = K618_PANEL_STATE_ON;
 		k618_first_reads(b, panel);
 		if (b->is_n11) {
-			b->n11_gamma_pending = false;
-			b->n11_flat = b->n11_flat_default;
-			mi->feature_val[id][DISP_FEATURE_FLAT_MODE] = b->n11_flat;
+			b->n11_nedd_auto_update_gamma = false;
+			b->n11_first_timing_switch = true;
+			if (b->n11_flat_default) {
+				b->n11_flat = true;
+				mi->feature_val[id][DISP_FEATURE_FLAT_MODE] = 1;
+			}
 		}
 		if (b->is_m1) {
 			/* stock dsi_panel_enable() 0x163f44: both caches cleared, the next 51h sends both */
@@ -3608,38 +4161,25 @@ void k618_mi_disp_splash(struct dsi_panel *panel)
 	mutex_lock(&panel->panel_lock);
 	b = k618_bl_get(panel);
 	if (b) {
+		b->panel_state = K618_PANEL_STATE_ON;
 		k618_first_reads(b, panel);
-		if (b->is_n11)
-			g_mi->feature_val[k618_panel_id(panel)][DISP_FEATURE_FLAT_MODE] = b->n11_flat;
+		if (b->is_n11) {
+			b->n11_flat = b->n11_flat_default;
+			if (b->n11_flat_default)
+				g_mi->feature_val[k618_panel_id(panel)][DISP_FEATURE_FLAT_MODE] =
+					b->n11_flat;
+			k618_n11_peak_read(b, panel);
+		}
 		if (b->is_m1)
 			k618_m1_doze_gamma(b, panel);
 	}
 	mutex_unlock(&panel->panel_lock);
 }
 
-/*
- * called after the 51h write (or in its place when qsync skips it) with
- * the level that went to the panel; remembers the level that was asked for (stock
- * mi_dsi_panel_update_last_bl_level) and passes the written one on as the 51_brightness event
- * (stock: the level after the dead zone, 0x15a16c)
- */
+/* compatibility wrapper: event notification only; last_bl is updated by bl_last() */
 void k618_mi_disp_bl(struct dsi_panel *panel, u32 bl_lvl)
 {
-	struct k618_bl *b;
-
-	if (!g_mi || !panel || !panel->host)
-		return;
-	b = k618_bl_get(panel);
-	if (b) {
-		b->last_bl = b->pre_done ? b->req_bl : bl_lvl;
-		b->pre_done = false;
-		if (!b->last_bl)
-			b->n11_pulses = 0;
-		/* the 42 02 0b: the first level after the fingerprint area went off (k618_lhbm_dimming) */
-		if (b->lhbm_dimming && b->last_bl && !k618_fod_lit(b, k618_panel_id(panel)))
-			k618_lhbm_dimming(b, panel);
-	}
-	k618_notify_u32(k618_panel_id(panel), MI_DISP_EVENT_51_BRIGHTNESS, bl_lvl);
+	k618_mi_disp_bl_event(panel, bl_lvl);
 }
 
 /* ---- what userspace reads about the panel ---- */
@@ -4123,7 +4663,7 @@ static char *k618_devnode(const struct device *d, umode_t *mode)
 	return kasprintf(GFP_KERNEL, "mi_display/%s", dev_name(d));
 }
 
-/* ---- bind the real display when its panel comes up ---- */
+/* ---- bind the real display after its panel DT has been parsed ---- */
 
 void k618_mi_disp_attach(struct dsi_display *d)
 {
@@ -4189,15 +4729,12 @@ int k618_mi_disp_init(void)
 	}
 	g_mi = mi;
 
-	/* create disp-DSI-0 straight away so the composer's early panel_info read succeeds;
-	 * the real display pointer is filled in by k618_mi_disp_attach() when the panel binds
+	/*
+	 * disp-DSI-<n> is created by k618_mi_disp_attach() once the DSI display has parsed its
+	 * panel DT, before the composer can start.  Exposing it here makes an early read of
+	 * max_brightness_clone fall back to 0xfff before mi,max-brightness-clone is available;
+	 * SDM caches that value for the rest of the boot and never switches to the 0x3fff range.
 	 */
-	k618_mi_disp_attach(NULL);
-	mi->ddev[MI_DISP_PRIMARY] =
-		device_create_with_groups(mi->class, mi->pdev, MKDEV(0, 0), NULL,
-					  k618_groups, "disp-DSI-%d", MI_DISP_PRIMARY);
-	if (IS_ERR(mi->ddev[MI_DISP_PRIMARY]))
-		mi->ddev[MI_DISP_PRIMARY] = NULL;
 
 	k618_hw_init();	/* stock mi_disp_feature_init() -> hwconf_init() */
 	pr_info("mi_display ready: /dev/mi_display/disp_feature, version %#06x\n",
