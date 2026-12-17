@@ -38,4 +38,14 @@
 
 在原有 `bash scripts/run-limited.sh build-vermeer-audio` 命令前设置 `IORAP2=1 VERMEER_WALT=1`。增量和 `--rebuild` 两条路径均编译模块，并在交付前检查模块及加载清单。首次从旧版 KSU 缓存升级时使用 `--rebuild` 更新节点权限规则。
 
-P2 延后至 KSU 伴生模块开发。当前 KSU 构建即使关闭 IORAP2 也会写入节点权限规则。后续由伴生模块接管权限，移除构建时注入，验证开启、关闭以及复用旧缓存时的权限和服务状态。
+## 真机验证前提
+
+该版 HyperOS 在 `/product/etc/build.prop` 中将 `persist.sys.stability.PrereadEnable` 默认设为 `false`。测试机此前安装的 Sailboat 附加模块（一）`abk_runtime_tunables` v0.27.0 在 `state/iorap2.preread-original` 中保存了原值 `false`，其日志记录了 `iorap-native.sh` 成功启用开关。禁用模块后，持久化属性仍为 `true`。
+
+本次启动日志显示，Android init 根据 `/system_ext/etc/init/init.launch_boost.rc` 中的属性规则启动了 `iorapd`。项目通过 KernelSU 的 `post-fs-data` 动作设置节点权限。`IORAP2=1` 只控制驱动构建和打包。已验证的 V3 握手和服务稳定性不能证明默认关闭时会自动开启预读，也不能证明应用预读已命中。
+
+## 待办（延期）
+
+- 无 Root 路径待验证。使用 `WITH_KSU=0 WITH_SUSFS=0 IORAP2=1`，仅更换 `boot.img`，保持 SELinux Enforcing，检查节点权限、原厂服务访问和应用实际预读。
+- 临时开启方案待研究。从原值 `false` 和 `true` 分别测试。仅在驱动就绪后为本次启动启用预读，并确认 Framework 初始化时读到有效值。避免写入持久化属性，验证驱动失败、异常断电和换回其他内核后均保留用户原值。
+- P2 权限管理与可选 KernelSU 附加模块留待后续开发。当前 KSU 构建即使关闭 IORAP2 也会注入节点权限规则。后续检查功能开关、缓存复用、模块禁用及卸载后的权限和属性，避免遗留配置。
