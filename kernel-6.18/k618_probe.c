@@ -222,12 +222,18 @@ static char *log_text;
 /* what the look reports when the log cannot be read back: did this work, and if not, why */
 static unsigned int log_writes;
 static int log_err = -EAGAIN;
+static bool k618_stopping;
 /* the writer's whereabouts for the stall watch: its pid, its step, when it last finished a copy */
 static pid_t log_worker;
 static unsigned int log_phase;
 static unsigned long log_done_at;
 static unsigned int log_stall_test;
 module_param(log_stall_test, uint, 0444);
+
+static bool k618_log_requested(void)
+{
+	return *log_part || *log_path;
+}
 
 static void log_name(char *path, size_t size)
 {
@@ -397,9 +403,11 @@ static void write_log(void)
 	loff_t pos;
 	int n;
 
+	if (READ_ONCE(k618_stopping) || !k618_log_requested() || !READ_ONCE(log_text))
+		return;
 	if (!log_file)
 		log_file = open_log_dev();
-	if (!log_file || !log_text)
+	if (!log_file)
 		return;
 	/* where the writer is, for the stall watch (log_stall_ms) */
 	WRITE_ONCE(log_worker, task_pid_nr(current));
@@ -446,6 +454,8 @@ static DECLARE_DELAYED_WORK(k618_log_dw, k618_log_work);
 
 static void k618_log_work(struct work_struct *w)
 {
+	if (READ_ONCE(k618_stopping) || !k618_log_requested() || !READ_ONCE(log_text))
+		return;
 	write_log();
 	/* Device compatibility. */
 	if (!log_file)
@@ -459,6 +469,8 @@ static unsigned int log_now(unsigned int spin_ms)
 {
 	unsigned int was = log_writes, ms;
 
+	if (READ_ONCE(k618_stopping) || !k618_log_requested() || !READ_ONCE(log_text))
+		return 0;
 	mod_delayed_work(system_unbound_wq, &k618_log_dw, 0);
 	for (ms = 0; ms < spin_ms && log_writes == was; ms += 10)
 		mdelay(10);
@@ -1892,14 +1904,16 @@ static int k618_pm_event(struct notifier_block *nb, unsigned long event, void *u
 
 	if (event == PM_SUSPEND_PREPARE || event == PM_HIBERNATION_PREPARE ||
 	    event == PM_RESTORE_PREPARE) {
+		bool log_enabled = k618_log_requested() && READ_ONCE(log_text);
+
 		suspend_seen++;
 		if (suspend_seen <= suspend_max)
 			pr_emerg("k618_probe: %s %u asked by %s[%d] at %llu ms -- %s\n", what,
 				 suspend_seen, current->comm, task_pid_nr(current),
 				 div_u64(local_clock(), NSEC_PER_MSEC),
-				 suspend_veto ? "refused (suspend_veto)" : "let through, log written first");
-		/* the log onto the disk while nothing is frozen yet: a suspended system writes nothing */
-		if (suspend_seen <= suspend_max)
+				 suspend_veto ? "refused (suspend_veto)" :
+				 log_enabled ? "let through, log written first" : "let through, log copy off");
+		if (suspend_seen <= suspend_max && log_enabled)
 			log_now(300);
 		return suspend_veto ? NOTIFY_BAD : NOTIFY_OK;
 	}
@@ -2001,6 +2015,8 @@ static void k618_dump_work(struct work_struct *w)
 	char path[96];
 	const char *p = dump_files;
 
+	if (READ_ONCE(k618_stopping))
+		return;
 	pr_emerg("k618_dump: at %llu ms (%u of %u)\n", div_u64(local_clock(), NSEC_PER_MSEC),
 		 dump_i + 1, dump_n);
 	if (*dump_drm)
@@ -2018,7 +2034,7 @@ static void k618_dump_work(struct work_struct *w)
 			p++;
 	}
 	log_now(200);
-	if (++dump_i < dump_n)
+	if (!READ_ONCE(k618_stopping) && ++dump_i < dump_n)
 		queue_delayed_work(system_unbound_wq, &k618_dump_dw, delay_until(dump_times[dump_i]));
 }
 
@@ -2271,6 +2287,11 @@ static int __init k618_probe_init(void)
 	pr_info("k618_probe: look at %u ms, force_code %u, log '%s%s' from %u ms every %u ms (poll %u), %u KB slots at +%u KB\n",
 		probe_ms, force_code, log_part, log_path, log_start_ms, log_every_ms, log_poll_ms,
 		log_slot_kb, log_offset_kb);
+	if (k618_log_requested()) {
+		log_text = vmalloc((size_t)log_buf_kb * 1024);
+		if (!log_text)
+			return -ENOMEM;
+	}
 	in_recovery = recovery_boot();
 	if (in_recovery) {
 		pr_emerg("k618_probe: recovery boot (/system/bin/recovery, no force_normal_boot)%s\n",
@@ -2337,14 +2358,7 @@ static int __init k618_probe_init(void)
 			 walt_compat_hdr ? "there" : "NOT there");
 	}
 	/* every suspend attempt, logged (and refused with suspend_veto=1) */
-	pm_nb_on = !register_pm_notifier(&k618_pm_nb);
-	pr_emerg("k618_probe: suspend attempts %s%s\n", pm_nb_on ? "watched" : "NOT watched",
-		 suspend_veto ? " and refused" : "");
 	if (*log_part || *log_path) {
-		/* the buffer for the log comes now, while asking for memory is still safe */
-		log_text = vmalloc((size_t)log_buf_kb * 1024);
-		if (!log_text)
-			return -ENOMEM;
 		queue_delayed_work(system_unbound_wq, &k618_log_dw, delay_until(log_start_ms));
 		if (log_ring_kb && log_ring_ms) {
 			/* a page, not vmalloc: a direct write takes the page behind the address */
@@ -2389,12 +2403,17 @@ static int __init k618_probe_init(void)
 				 log_stall_ms);
 		}
 	}
+	pm_nb_on = !register_pm_notifier(&k618_pm_nb);
+	pr_emerg("k618_probe: suspend attempts %s%s%s\n", pm_nb_on ? "watched" : "NOT watched",
+		 suspend_veto ? " and refused" : "",
+		 k618_log_requested() ? "" : ", log copy off");
 	return 0;
 }
 module_init(k618_probe_init);
 
 static void __exit k618_probe_exit(void)
 {
+	WRITE_ONCE(k618_stopping, true);
 	if (writev_on)
 		unregister_kprobe(&k618_writev_kp);
 	if (watch_on) {
@@ -2414,6 +2433,7 @@ static void __exit k618_probe_exit(void)
 	if (die_nb_on)
 		unregister_die_notifier(&k618_die_nb);
 	cancel_delayed_work_sync(&k618_vtest_dw);
+	cancel_delayed_work_sync(&k618_dump_dw);
 	if (log_view_on)
 		remove_proc_entry("k618_log", init_net.proc_net);
 	if (log_ring_task)
