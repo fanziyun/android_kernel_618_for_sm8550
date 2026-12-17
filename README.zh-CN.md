@@ -58,3 +58,9 @@ bash scripts/run-limited.sh verify
 | **下载的依赖** | Linux `BUILD_ROOT` 内的源码、工具链和固件；`assets/*.tar.zst` / `*.deb` 是可选缓存，不上传 Git |
 | **中间产物与日志** | `BUILD_ROOT` 内的编译 / 暂存目录，以及 `logs/`；已排除 Git |
 | **最终输出** | `dist/release/`：boot、安装包、调优模块、验证报告及校验和；按需发布到 Release |
+
+## 许可证
+
+除文件另有声明外，本项目编写的代码、构建脚本、补丁和文档采用 **GNU GPL 第 2 版（仅限此版本，`GPL-2.0-only`）**，全文见 [LICENSE](LICENSE)。可依其条款使用、修改和再分发；分发受该许可覆盖的二进制时，须按条款提供对应源码。
+
+第三方代码保留原有版权声明、许可证和例外条款。固件与厂商二进制模块遵循各自原有条款，本许可证不额外授予其再分发权。具体来源见[来源与依赖获取](docs/PROVENANCE.zh-CN.md)。
