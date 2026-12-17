@@ -423,10 +423,14 @@ TPMODS="${TPMODS:-0}" GKIMODS="$GKIMODS" PANICSIG=1 \
 # earlier build of another (a Wi-Fi driver against an earlier cfg80211, say) is refused on the phone,
 # while in QEMU the Wi-Fi group is refused anyway (no PCIe there), so a boot does not show it.
 # CRC_MISMATCH_OK=1 builds the image anyway.
-if [ -d "$BOOT_OUT/stage/rd/lib/modules" ]; then
+if [ -n "${VERMEER_AUDIO_DIR:-}" ] || [ -d "$BOOT_OUT/stage/rd/lib/modules" ]; then
 	crc_status=0
-	python3 -I "$D/k618_stage_crc.py" "$O/Module.symvers" "$BOOT_OUT/stage/rd/lib/modules" > "$BOOT_OUT/stage-crc.log" 2>&1 || crc_status=$?
+	python3 -I "$D/k618_stage_crc.py" ${VERMEER_AUDIO_DIR:+--strict} "$O/Module.symvers" "$BOOT_OUT/stage/rd/lib/modules" > "$BOOT_OUT/stage-crc.log" 2>&1 || crc_status=$?
 	tail -12 "$BOOT_OUT/stage-crc.log"
+	if [ -n "${VERMEER_AUDIO_DIR:-}" ]; then
+		[ "$crc_status" = 0 ] || exit 1
+		python3 -I "$D/vermeer_modules.py" stage "$BOOT_OUT/stage/rd/lib/modules"
+	fi
 	if [ "$crc_status" != 0 ] && [ "${CRC_MISMATCH_OK:-0}" = 0 ]; then
 		echo "k618_timg: a module's import differs from its provider (above) -- not building the image"
 		exit 1

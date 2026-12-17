@@ -113,7 +113,12 @@ elif [ "${TPMODS:-1}" != 0 ]; then
 	done
 fi
 # MADRIDMODS="<file.ko> ...": prebuilt modules from the 18 Pro Max's firmware (k618_timg.sh's MADRID)
-for f in $(find $S -name "*.ko" -newer $S/Kbuild) $GK $TK $MK ${MADRIDMODS:-}; do
+if [ -n "${VERMEER_AUDIO_DIR:-}" ]; then
+	SOC_MODULES=$(python3 -I "$K618_DIR/vermeer_modules.py" soc "$S" "$REL") || exit 1
+else
+	SOC_MODULES=$(find "$S" -name "*.ko" -newer "$S/Kbuild") || exit 1
+fi
+for f in $SOC_MODULES $GK $TK $MK ${MADRIDMODS:-}; do
 	[ -f "$f" ] || { echo "missing $f"; exit 1; }
 	$CLANG/llvm-strip --strip-debug -o $T/mods/lib/modules/$REL/kernel/$(basename $f) $f || exit 1
 done

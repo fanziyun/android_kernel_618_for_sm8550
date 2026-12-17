@@ -8,7 +8,7 @@ about version of symbol"). The QEMU boots refuse the Wi-Fi group for want of PCI
 version mismatch there (a Wi-Fi driver built against an earlier build of cfg80211, say) looks like
 the expected refusal. This check reads the files instead of a boot.
 
-Prints one line per mismatch and a summary; exit 1 when any import differs from its provider."""
+With --strict, missing providers also fail the check."""
 import os
 import struct
 import sys
@@ -56,6 +56,9 @@ def exports(b, S, secs):
 
 
 def main(argv):
+    strict = argv[1:2] == ["--strict"]
+    if strict:
+        argv = argv[:1] + argv[2:]
     if len(argv) < 3:
         print(__doc__)
         return 2
@@ -92,9 +95,11 @@ def main(argv):
                     print(f"{m}: {sym} {crc:#010x}, vmlinux exports {kernel[sym]:#010x}")
             else:
                 nowhere += 1
+                if strict and nowhere <= 8:
+                    print(f"{m}: no provider for {sym}")
     print(f"k618_stage_crc: {len(mods)} modules, {checked} versioned imports checked, {bad} differ, "
           f"{nowhere} with no provider here")
-    return 1 if bad else 0
+    return 1 if bad or (nowhere and strict) else 0
 
 
 if __name__ == "__main__":
