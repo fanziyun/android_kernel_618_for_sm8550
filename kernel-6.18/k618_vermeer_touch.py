@@ -72,6 +72,114 @@ replace(update, "\tif (!fwu_ctrl->initialized) {",
         "\tif (IS_ENABLED(CONFIG_K618_VERMEER_KEEP_TOUCH_FW))\n\t\treturn -EOPNOTSUPP;\n\n"
         "\tif (!fwu_ctrl->initialized) {")
 
+hardware = goodix / "goodix_brl_hw.c"
+replace(goodix / "goodix_ts_core.h", "\tsize_t irq_trig_cnt;", """\tsize_t irq_trig_cnt;
+\tatomic64_t stale_frames;
+\tatomic64_t bad_heads;
+\tatomic64_t stale_flood_windows;
+\tu64 stale_start_ns;
+\tu64 stale_last_ns;
+\tu32 stale_count;
+\tu64 idle_attempt_ns;
+\tatomic64_t idle_attempts;
+\tatomic64_t empty_heads;
+\tatomic64_t idle_errors;""")
+replace(core, '"trigger-count:%zu\\n",\n\t\tcore_data->irq_trig_cnt);',
+        r'''"trigger-count:%zu\nstale-frames:%lld\n"
+		"bad-heads:%lld\nstale-flood-windows:%lld\n"
+		"empty-heads:%lld\nidle-attempts:%lld\nidle-errors:%lld\n",
+		core_data->irq_trig_cnt, atomic64_read(&core_data->stale_frames),
+		atomic64_read(&core_data->bad_heads),
+		atomic64_read(&core_data->stale_flood_windows),
+		atomic64_read(&core_data->empty_heads),
+		atomic64_read(&core_data->idle_attempts),
+		atomic64_read(&core_data->idle_errors));''')
+
+irq_handler = "static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)"
+replace(core, irq_handler, """static bool stale_idle = true;
+module_param(stale_idle, bool, 0644);
+MODULE_PARM_DESC(stale_idle, "Enter Goodix idle after sustained stale coordinate frames");
+
+static void vermeer_try_idle(struct goodix_ts_core *cd)
+{
+	int idle[3] = { 1, 0, 0 };
+	int scan[3] = { 0, 462, 100 };
+	u64 now = cd->stale_last_ns;
+	int ret;
+
+	if (!READ_ONCE(stale_idle) || cd->stale_count < 80 ||
+	    now - cd->stale_start_ns < 500 * NSEC_PER_MSEC ||
+	    (cd->idle_attempt_ns && now - cd->idle_attempt_ns < 3 * NSEC_PER_SEC))
+		return;
+
+	if (!mutex_trylock(&cd->core_mutex))
+		return;
+	if (cd->work_status == TP_NORMAL && !atomic_read(&cd->suspended) &&
+	    !cd->tp_pm_suspend && !cd->enable_touch_raw && !cd->fod_finger &&
+	    !cd->fod_display_enabled && !cd->board_data.pen_enable &&
+	    !cd->ts_event.touch_data.touch_num && cd->input_dev &&
+	    !test_bit(BTN_TOUCH, cd->input_dev->key) &&
+	    driver_get_touch_mode(TOUCH_ID, DATA_MODE_0) == 0) {
+		cd->idle_attempt_ns = now;
+		atomic64_inc(&cd->idle_attempts);
+		ret = goodix_htc_enter_idle(scan);
+		if (!ret)
+			ret = goodix_htc_enter_idle(idle);
+		if (ret)
+			atomic64_inc(&cd->idle_errors);
+	}
+	mutex_unlock(&cd->core_mutex);
+}
+
+""" + irq_handler)
+replace(core, "\tret = hw_ops->event_handler(core_data, ts_event);",
+        "\tret = hw_ops->event_handler(core_data, ts_event);\n"
+        "\tif (ret == -ENODATA && core_data->stale_count)\n"
+        "\t\tvermeer_try_idle(core_data);")
+
+event_handler = "static int brl_event_handler(struct goodix_ts_core *cd,"
+replace(hardware, "\tif (event_status == 0) {\n\t\tts_event->event_type = EVENT_INVALID;",
+        "\tif (event_status == 0) {\n\t\tatomic64_inc(&cd->empty_heads);\n"
+        "\t\tts_event->event_type = EVENT_INVALID;")
+replace(hardware, event_handler, """static bool vermeer_stale_head(const u8 *head)
+{
+	return !head[0] && !head[2] && !head[3] && !head[4] && !head[5] &&
+	       (head[6] | (head[7] << 8)) == head[1] + 0x80;
+}
+
+static void vermeer_count_stale(struct goodix_ts_core *cd)
+{
+	u64 now = ktime_get_boottime_ns();
+
+	atomic64_inc(&cd->stale_frames);
+	if (!cd->stale_count || now - cd->stale_last_ns >= 100 * NSEC_PER_MSEC ||
+	    now - cd->stale_start_ns >= NSEC_PER_SEC) {
+		cd->stale_start_ns = now;
+		cd->stale_count = 0;
+	}
+	cd->stale_last_ns = now;
+	if (++cd->stale_count == 151)
+		atomic64_inc(&cd->stale_flood_windows);
+}
+
+""" + event_handler)
+replace(hardware, "\t\tif (tp_frame == NULL)",
+        "\t\tcd->stale_count = 0;\n\t\tif (tp_frame == NULL)")
+replace(hardware, '\t\tts_err("failed get event head data");',
+        '\t\tcd->stale_count = 0;\n\t\tts_err("failed get event head data");')
+replace(hardware, '''	if (checksum_cmp(pre_buf, IRQ_EVENT_HEAD_LEN, CHECKSUM_MODE_U8_LE)) {
+		ts_err("touch head checksum err");
+		ts_err("touch_head %*ph", IRQ_EVENT_HEAD_LEN, pre_buf);''',
+        r'''	if (vermeer_stale_head(pre_buf)) {
+		vermeer_count_stale(cd);
+		return -ENODATA;
+	}
+	cd->stale_count = 0;
+	if (checksum_cmp(pre_buf, IRQ_EVENT_HEAD_LEN, CHECKSUM_MODE_U8_LE)) {
+		atomic64_inc(&cd->bad_heads);
+		pr_err_ratelimited("goodix: touch head checksum err %*ph\n",
+				   IRQ_EVENT_HEAD_LEN, pre_buf);''')
+
 # Restore coordinate reporting after setup and after either resume path leaves doze.
 replace(core, "\tgoodix_core_data->sync_mode = DIFF_AUTO_SYNC;  //AUTO_SYNC\n", "")
 replace(core, "\tgoodix_core_data->enable_touch_raw = 1;\n", "")
