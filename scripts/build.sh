@@ -18,6 +18,10 @@ exec > >(tee -a "$LOGDIR/build.log") 2>&1
 date -u +%FT%TZ | tee "$LOGDIR/started.txt"
 run() { echo "[$(date -u +%FT%TZ)] $*"; "$@"; }
 run bash "$PROJECT_ROOT/kernel-6.18/k618_gki.sh" "$JOBS"
+if [ "${IORAP2:-0}" = 1 ]; then
+  run bash "$PROJECT_ROOT/kernel-6.18/k618_iorap2.sh" "$JOBS"
+  export IORAP2_MODULE="$PROJECT_ROOT/dist/iorap2/iorap2.ko"
+fi
 run bash "$PROJECT_ROOT/kernel-6.18/k618_stage2.sh" "$JOBS"
 run bash "$PROJECT_ROOT/kernel-6.18/k618_tp.sh" "$JOBS"
 run bash "$PROJECT_ROOT/kernel-6.18/k618_rpc515.sh" "$JOBS"

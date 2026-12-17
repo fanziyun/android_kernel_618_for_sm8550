@@ -233,6 +233,13 @@ if [ -n "${MADRID:-}" ]; then
 	echo "madrid: $(echo $MADRID | wc -w) modules into the batch"
 fi
 
+if [ -n "${IORAP2_MODULE:-}" ]; then
+	[ -n "$BA" ] || { echo 'IORAP2_MODULE requires STAGE2 and BATCH'; exit 1; }
+	[ -s "$IORAP2_MODULE" ] || { echo "Missing IORAP2_MODULE: $IORAP2_MODULE"; exit 1; }
+	XM="$XM $IORAP2_MODULE"
+	BO="$BO iorap2"
+fi
+
 
 if [ -n "$BA" ] && [ "${MITHERMAL:-1}" != 0 ]; then
 	EX="$EX $D/k618_mi_thermal.c"; BO="$BO k618_mi_thermal"

@@ -99,6 +99,9 @@ def main():
     project_modules = ['mi_power.ko', 'k618_place.ko']
     missing_project = [m for m in project_modules if m not in modules or m not in batch_list]
     check(not missing_project, 'Project modules missing from the batch: ' + ', '.join(missing_project))
+    if os.environ.get('IORAP2') == '1':
+        check('iorap2.ko' in modules and 'iorap2.ko' in batch_list,
+              'IORAP2 enabled without its module in the batch loader')
     # Use the original port's ELF decoder, but enforce failure instead of merely reporting.
     decoder_path = project / 'kernel-6.18/k618_kmi_check.py'
     namespace = {'__name__': 'kmi_decoder'}

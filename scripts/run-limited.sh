@@ -6,7 +6,8 @@ action=${1:-}
 case "$action" in bootstrap|prepare|build|build-vermeer-audio|verify|test-installer|test-runtime) ;; *) echo 'Usage: bash scripts/run-limited.sh bootstrap|prepare|build|build-vermeer-audio|verify|test-installer|test-runtime'; exit 2;; esac
 shift
 . "$here/project-env.sh"
-build_env=(BUILD_ROOT="$BUILD_ROOT" JOBS="${JOBS:-4}" WITH_KSU="$WITH_KSU" WITH_SUSFS="$WITH_SUSFS")
+build_env=(BUILD_ROOT="$BUILD_ROOT" JOBS="${JOBS:-4}" WITH_KSU="$WITH_KSU" WITH_SUSFS="$WITH_SUSFS"
+           IORAP2="${IORAP2:-0}")
 if [ "$action" = build-vermeer-audio ]; then
   build_env+=(VERMEER_TAG="${VERMEER_TAG:-}" VERMEER_SMOKE="${VERMEER_SMOKE:-0}"
               VERMEER_WALT="${VERMEER_WALT:-0}"

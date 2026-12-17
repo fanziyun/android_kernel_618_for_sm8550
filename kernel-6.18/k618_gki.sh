@@ -164,10 +164,13 @@ grep -q 'k618: ksud not started' "$KI" && grep -q 'module_param_named(noksud' "$
 	&& echo "k618_gki: KernelSU's noksud switch ready" \
 	|| { echo "k618_gki: could not edit $KI (noksud)"; exit 1; }
 
-# Keep the SUSFS build's existing iorapd permissions for ROMs using that device.
-if [ "$WITH_SUSFS" = 1 ] && ! grep -q 'k618: iorap_dev' "$KI"; then
-	perl -0pi -e 's#(    "on post-fs-data\\n"\n    "    start logd\\n"\n)#$1    // k618: iorap_dev as the 18 Pro Max odm ueventd.rc has it (kernel-6.18/k618_gki.sh)\n    "    chown system system /dev/iorap_dev\\n"\n    "    chmod 0666 /dev/iorap_dev\\n"\n#' "$KI"
-	grep -q '"    chmod 0666 /dev/iorap_dev\\n"' "$KI" ||
+# Let the ROM's system:root iorapd open the correctly labeled device node.
+if [ "$WITH_KSU" = 1 ]; then
+	perl -0pi -e 's/chown system system \/dev\/iorap_dev/chown system root \/dev\/iorap_dev/g; s/chmod 0666 \/dev\/iorap_dev/chmod 0600 \/dev\/iorap_dev/g' "$KI"
+	if ! grep -q '"    chmod 0600 /dev/iorap_dev\\n"' "$KI"; then
+		perl -0pi -e 's#(    "on post-fs-data\\n"\n    "    start logd\\n"\n)#$1    // k618: iorap_dev permissions for HyperOS iorapd (kernel-6.18/k618_gki.sh)\n    "    chown system root /dev/iorap_dev\\n"\n    "    chmod 0600 /dev/iorap_dev\\n"\n#' "$KI"
+	fi
+	grep -q '"    chmod 0600 /dev/iorap_dev\\n"' "$KI" ||
 		{ echo "k618_gki: could not edit $KI (iorap_dev)"; exit 1; }
 fi
 

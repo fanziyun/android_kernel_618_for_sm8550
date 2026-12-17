@@ -115,6 +115,11 @@ else
   bash "$port/k618_tp.sh" "$jobs" display audio bt dsp camera
 fi
 
+if [ "${IORAP2:-0}" = 1 ]; then
+  bash "$port/k618_iorap2.sh" "$jobs"
+  export IORAP2_MODULE="$PROJECT_ROOT/dist/iorap2/iorap2.ko"
+fi
+
 # The ROM's audio service and camera EVA driver use the legacy FastRPC ABI.
 EVA=1 bash "$port/k618_rpc515.sh" "$jobs"
 tp="$K618/vendor/qcom/opensource"
@@ -197,6 +202,11 @@ if [ -n "$MADRID" ]; then
 fi
 export VERMEER_AUDIO_DIR="$scratch/modules" LOG_PART="${LOG_PART-}" BATCH=1 IR=1
 bash "$port/k618_timg.sh" "$init_boot"
+if [ "${IORAP2:-0}" = 1 ]; then
+  modules="$BOOT_OUT/stage/rd/lib/modules"
+  [ -s "$modules/iorap2.ko" ] && grep -Fxq iorap2.ko "$modules/k618_batch.load" ||
+    { echo 'Missing iorap2 in Vermeer stage or batch list.' >&2; exit 1; }
+fi
 mkdir -p "$dist"
 install -m 0644 "$BOOT_OUT/boot-618.img" "$dist/boot.img"
 install -m 0644 "$BOOT_OUT/stage/rd/lib/modules/minet618.ko" "$dist/minet618.ko"
