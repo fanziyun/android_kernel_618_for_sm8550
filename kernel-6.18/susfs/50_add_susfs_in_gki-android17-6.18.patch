@@ -1349,9 +1349,9 @@ diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
 index 74f08cb..66f596e 100644
 --- a/fs/proc/task_mmu.c
 +++ b/fs/proc/task_mmu.c
-@@ -26,6 +26,9 @@
- #include <linux/overflow.h>
+@@ -27,6 +27,9 @@
  #include <linux/buildid.h>
+ #include <linux/ptshare.h>
  #include <trace/hooks/mm.h>
 +#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)
 +#include <linux/susfs_def.h>
